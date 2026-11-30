@@ -1,0 +1,80 @@
+import math
+import os
+
+import pytest
+import yaml
+
+from slotguard.config import (ConfigError, default_yaml_text, load_config, resolve_betas,
+                              resolve_rungs)
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def test_defaults_load_and_round_trip(cfg, tmp_path):
+    d = cfg.to_dict()
+    assert d["timing"]["period_us"] == 500
+    assert d["modes"]["slotguard"]["beta_us"] == [0, 500, "max"]
+    p = tmp_path / "c.yaml"
+    p.write_text(yaml.safe_dump(d))
+    assert load_config(str(p)).to_dict() == d
+
+
+def test_packaged_yaml_identical():
+    with open(f"{REPO}/configs/default.yaml", "rb") as fh:
+        assert fh.read().decode() == default_yaml_text()
+
+
+def _bad(tmp_path, patch, key):
+    d = load_config(None).to_dict()
+    patch(d)
+    p = tmp_path / "bad.yaml"
+    p.write_text(yaml.safe_dump(d))
+    with pytest.raises(ConfigError) as e:
+        load_config(str(p))
+    assert key in str(e.value)
+
+
+@pytest.mark.parametrize("patch,key", [
+    (lambda d: d["timing"].update(foo=1), "timing.foo"),
+    (lambda d: d.update(bogus=1), "bogus"),
+    (lambda d: d["timing"].update(period_us=0), "timing.period_us"),
+    (lambda d: d["timing"].update(block_s=-1), "timing.block_s"),
+    (lambda d: d["timing"].update(deadline_us=400), "timing.deadline_us"),
+    (lambda d: d["ran"].update(pattern="UXD"), "ran.pattern"),
+    (lambda d: d["ran"].update(preset="XL"), "ran.preset"),
+    (lambda d: d["ran"].update(priority=-4), "ran.priority"),
+    (lambda d: d["ran"].update(priority=1), "ran.priority"),
+    (lambda d: d["tenants"]["matmul"].update(rungs=[16, 16, 32]), "tenants.matmul.rungs"),
+    (lambda d: d["tenants"]["mlp"].update(rungs=[0, 64]), "tenants.mlp.rungs"),
+    (lambda d: d["calib"].update(k_out=0.5), "calib.k_out"),
+    (lambda d: d["modes"]["slotguard"].update(beta_us=[0, -5]), "beta_us"),
+    (lambda d: d["modes"]["slotguard"].update(beta_us=[0, "min"]), "beta_us"),
+    (lambda d: d["modes"]["greenctx"].update(enabled=True), "modes.greenctx.enabled"),
+    (lambda d: d["modes"]["chunk"]["rungs"].update(matmul=["huge"]), "modes.chunk.rungs.matmul"),
+])
+def test_validation_rejects(tmp_path, patch, key):
+    _bad(tmp_path, patch, key)
+
+
+def test_k_out_inf_allowed(tmp_path):
+    d = load_config(None).to_dict()
+    p = tmp_path / "c.yaml"
+    p.write_text(yaml.safe_dump(d).replace("k_out: 2.0", "k_out: .inf"))
+    assert math.isinf(load_config(str(p)).calib.k_out)
+
+
+def test_partial_file_takes_defaults(tmp_path):
+    p = tmp_path / "c.yaml"
+    p.write_text("timing: {block_s: 5}\n")
+    c = load_config(str(p))
+    assert c.timing.block_s == 5 and c.timing.period_us == 500
+
+
+def test_resolve_betas_and_rungs():
+    assert resolve_betas([0, 500, "max"], 300) == [0, 300]
+    assert resolve_betas([0, 500, "max"], 1270.6) == [0, 500, 1270]
+    rungs = [16, 32, 64, 128, 256, 512, 1024, 2048]
+    assert resolve_rungs(["mid"], rungs) == [256]
+    assert resolve_rungs("all", rungs) == rungs
+    assert resolve_rungs(["min", "mid", "max"], [2, 8, 32, 128, 256]) == [2, 32, 256]
+    assert resolve_rungs([64, "max"], rungs) == [64, 2048]

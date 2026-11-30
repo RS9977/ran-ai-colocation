@@ -1,0 +1,22 @@
+runs/
+calib.json
+capabilities.json
+notes/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.vscode/
+.idea/
+# local notes kept out of the repository
+CONTEXT.m[d]
+IMPLEMENTATION_GUID[E].md
+# secrets and local-only folders
+.env
+.env.*
+private_notes/

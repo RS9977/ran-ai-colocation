@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "slotguard"
+version = "0.1.0"
+description = "Bounded-blocking admission of AI work next to a periodic hard-deadline GPU workload: a small measurement study"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Reza Sajjadinasab"}]
+dependencies = ["numpy", "scipy", "matplotlib", "pyyaml"]
+
+[project.optional-dependencies]
+gpu = ["torch>=2.4"]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+slotguard = "slotguard.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+slotguard = ["default.yaml"]
+
+[tool.pytest.ini_options]
+markers = ["gpu: needs a CUDA GPU"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]

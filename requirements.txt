@@ -1,0 +1,5 @@
+numpy
+scipy
+matplotlib
+pyyaml
+# PyTorch is installed separately: the CUDA build on the GPU machine, the CPU build for tests and CI.

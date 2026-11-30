@@ -1,0 +1,748 @@
+"""Statistics over block files, summary.csv and the claims logic (DESIGN 4.3, 6.1, 6.3).
+
+No torch import.
+"""
+
+from __future__ import annotations
+
+import csv
+import glob
+import json
+import math
+import os
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .errors import BadInput
+
+SUMMARY_COLUMNS: list[str] = [
+    "run_id", "cond_id", "mode", "tenant", "rung", "beta_us", "pattern", "rep", "soak", "n_slots",
+    "n_miss", "n_drop", "n_episodes", "miss_rate", "miss_ci_lo", "miss_ci_hi", "n_miss_nostall",
+    "n_miss_tight", "resp_p50", "resp_p99", "resp_p999", "resp_p9999", "resp_max", "jit_p9999",
+    "jit_max", "xg_p50", "xg_p99", "ai_work_per_s", "ai_norm", "ai_vs_ceiling", "n_chunks",
+    "n_overrun", "bound_us", "n_bound_viol", "n_bound_episodes", "tightness", "n_exceed_c",
+    "n_exceed_j", "backoffs", "c_hat_us", "j_hat_us", "temp_start", "temp_end", "mem_peak_mb",
+    "stalls", "valid",
+]
+
+SLOT_ARRAYS = {"s_level": np.int8, "s_release_ns": np.int64, "s_submit_start_ns": np.int64,
+               "s_submit_done_ns": np.int64, "s_done_ns": np.int64, "s_gpu_span_us": np.float32,
+               "s_ai_out": np.int8, "s_cpu_stall": np.int8, "s_dropped": np.int8,
+               "s_warmup": np.int8}
+CHUNK_ARRAYS = {"c_rung": np.int32, "c_issue_ns": np.int64, "c_launch_done_ns": np.int64,
+                "c_done_ns": np.int64, "c_wcet_us": np.float32, "c_next_release_ns": np.int64,
+                "c_planned_cross": np.int8}
+PLATFORM = "on a laptop GPU under WSL2"
+
+
+# ----------------------------------------------------------------------------- basic statistics
+
+def percentile_censored(x, p: float) -> float:
+    """Nearest-rank percentile: sorted[ceil(p/100*n) - 1]. `inf` values are kept (censored)."""
+    a = np.sort(np.asarray(x, dtype=np.float64))
+    n = a.size
+    if n == 0:
+        return float("nan")
+    i = max(0, math.ceil(round(p * n / 100.0, 9)) - 1)
+    return float(a[min(i, n - 1)])
+
+
+def clopper_pearson(k: int, n: int, conf: float = 0.95) -> tuple[float, float]:
+    from scipy.stats import beta
+    if n <= 0:
+        return float("nan"), float("nan")
+    a = 1.0 - conf
+    lo = 0.0 if k == 0 else float(beta.ppf(a / 2, k, n - k + 1))
+    hi = 1.0 if k == n else float(beta.ppf(1 - a / 2, k + 1, n - k))
+    return lo, hi
+
+
+def rule_of_three(n: int) -> float:
+    return 3.0 / n
+
+
+def episodes(flags, gap: int = 16) -> int:
+    """Maximal runs of flagged indices in which consecutive flagged indices are < gap apart."""
+    idx = np.flatnonzero(np.asarray(flags))
+    if idx.size == 0:
+        return 0
+    return int(1 + np.count_nonzero(np.diff(idx) >= gap))
+
+
+def episode_test(e1: int, n1: int, e0: int, n0: int) -> float:
+    """One-sided conditional test of two Poisson rates: P(X >= e1), X ~ Bin(e0+e1, n1/(n0+n1))."""
+    if e0 + e1 == 0:
+        return 1.0
+    from scipy.stats import binomtest
+    return float(binomtest(int(e1), int(e0 + e1), n1 / (n0 + n1), alternative="greater").pvalue)
+
+
+def ols(x, y) -> tuple[float, float, float]:
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    if x.size < 2 or np.ptp(x) == 0:
+        return float("nan"), float("nan"), float("nan")
+    slope, icpt = np.polyfit(x, y, 1)
+    ss_res = float(np.sum((y - (slope * x + icpt)) ** 2))
+    ss_tot = float(np.sum((y - y.mean()) ** 2))
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 1.0
+    return float(slope), float(icpt), r2
+
+
+# ----------------------------------------------------------------------------- blocks
+
+@dataclass
+class Block:
+    path: str
+    arrays: dict
+    meta: dict
+    loop_hist: np.ndarray
+
+
+@dataclass
+class Derived:
+    J: np.ndarray
+    X: np.ndarray
+    R: np.ndarray
+    G: np.ndarray
+    miss: np.ndarray
+    miss_tight: np.ndarray
+    measured: np.ndarray
+    stall: np.ndarray
+
+
+def load_block(path) -> Block:
+    try:
+        with np.load(path, allow_pickle=False) as f:
+            arrays = {k: f[k] for k in f.files}
+    except Exception as e:  # zipfile, OSError, ValueError, EOFError ...
+        raise BadInput(f"cannot read block file {path}: {type(e).__name__}: {e}") from None
+    missing = [k for k in list(SLOT_ARRAYS) + list(CHUNK_ARRAYS) + ["meta_json", "loop_hist"]
+               if k not in arrays]
+    if missing:
+        raise BadInput(f"block file {path} lacks arrays {missing}")
+    try:
+        meta = json.loads(str(arrays.pop("meta_json")))
+    except ValueError as e:
+        raise BadInput(f"block file {path}: meta_json is not valid JSON: {e}") from None
+    return Block(path=str(path), arrays=arrays, meta=meta, loop_hist=arrays.pop("loop_hist"))
+
+
+def derive(block: Block) -> Derived:
+    a, m = block.arrays, block.meta
+    rel = a["s_release_ns"].astype(np.float64)
+    sub = a["s_submit_done_ns"].astype(np.float64)
+    don = a["s_done_ns"].astype(np.float64)
+    dropped = a["s_dropped"] == 1
+    fin = don >= 0
+    J = np.where(dropped, np.inf, (sub - rel) / 1000.0)
+    X = np.where(fin, (don - sub) / 1000.0, np.inf)
+    R = np.where(fin, (don - rel) / 1000.0, np.inf)
+    D, Dt = float(m["deadline_us"]), float(m["tight_deadline_us"])
+    return Derived(J=J, X=X, R=R, G=a["s_gpu_span_us"].astype(np.float64),
+                   miss=(R > D) | dropped | ~fin, miss_tight=(R > Dt) | dropped | ~fin,
+                   measured=a["s_warmup"] == 0, stall=a["s_cpu_stall"] == 1)
+
+
+def _fmt(v):
+    if v is None or v == "":
+        return ""
+    if isinstance(v, (bool, np.bool_)):
+        return int(v)
+    if isinstance(v, float) and math.isnan(v):
+        return ""
+    return v
+
+
+def _measured_window_ns(meta: dict) -> tuple[int, int]:
+    T = int(round(float(meta["period_us"]) * 1000))
+    return int(meta.get("warmup_slots", 0)) * T, int(meta.get("n_slots_total", 0)) * T
+
+
+def summarize_block(block: Block, ref: dict) -> dict:
+    """One summary row (CSV columns) plus private `_` keys used by the claims logic."""
+    m, a = block.meta, block.arrays
+    gap = int(ref.get("episode_gap", 16))
+    mode = m.get("mode", "")
+    row = {c: "" for c in SUMMARY_COLUMNS}
+    for k in ("run_id", "cond_id", "mode", "tenant", "rung", "beta_us", "pattern", "rep",
+              "c_hat_us", "j_hat_us", "temp_start", "temp_end", "mem_peak_mb", "stalls",
+              "backoffs"):
+        row[k] = _fmt(m.get(k))
+    row["soak"] = int(bool(m.get("soak")))
+    row["valid"] = int(bool(m.get("valid")))
+    row["_bracket"] = m.get("bracket")
+    row["_order"] = m.get("order", 0)
+    bound = m.get("bound_us")
+    c_hat, j_hat = m.get("c_hat_us"), m.get("j_hat_us")
+    ev = {}
+    if a["s_release_ns"].size:
+        d = derive(block)
+        ms = d.measured
+        n = int(ms.sum())
+        Rm, Jm, Xm = d.R[ms], d.J[ms], d.X[ms]
+        miss, mt, st = d.miss[ms], d.miss_tight[ms], d.stall[ms]
+        ao = a["s_ai_out"][ms] == 1
+        row.update(n_slots=n, n_miss=int(miss.sum()), n_drop=int(a["s_dropped"][ms].sum()),
+                   n_episodes=episodes(miss, gap), n_miss_nostall=int((miss & ~st).sum()),
+                   n_miss_tight=int(mt.sum()))
+        if n:
+            lo, hi = clopper_pearson(int(miss.sum()), n)
+            row.update(miss_rate=float(miss.sum()) / n, miss_ci_lo=lo, miss_ci_hi=hi,
+                       resp_p50=percentile_censored(Rm, 50), resp_p99=percentile_censored(Rm, 99),
+                       resp_p999=percentile_censored(Rm, 99.9),
+                       resp_p9999=percentile_censored(Rm, 99.99), resp_max=float(Rm.max()))
+            jf = Jm[np.isfinite(Jm)]
+            if jf.size:
+                row.update(jit_p9999=percentile_censored(jf, 99.99), jit_max=float(jf.max()))
+        if mode == "alone":
+            don, s0 = a["s_done_ns"], a["s_submit_start_ns"]
+            ok = np.zeros(don.size, bool)
+            ok[1:] = (don[:-1] >= 0) & (don[:-1] <= s0[1:]) & (don[1:] >= 0)
+            ok &= ms & np.isfinite(d.G)
+            xg = d.X[ok] - d.G[ok]
+            if xg.size:
+                row.update(xg_p50=percentile_censored(xg, 50), xg_p99=percentile_censored(xg, 99))
+        ok = ~st
+        for name, flags in (("D", miss), ("Dt", mt)):
+            ev[name] = {"n": int(flags.sum()), "ep": episodes(flags, gap),
+                        "n_ns": int((flags & ok).sum()), "ep_ns": episodes(flags & ok, gap)}
+        if c_hat is not None and j_hat is not None:
+            fl = Rm > float(c_hat) + float(j_hat)
+            ev["flag"] = {"n": int(fl.sum()), "ep": episodes(fl, gap),
+                          "n_ns": int((fl & ok).sum()), "ep_ns": episodes(fl & ok, gap)}
+            row["n_exceed_c"] = int((ok & ~ao & (Xm > float(c_hat))).sum())
+            row["n_exceed_j"] = int((ok & (Jm > float(j_hat))).sum())
+        if bound not in (None, ""):
+            viol = ok & (Rm > float(bound))
+            row["bound_us"] = float(bound)
+            row["n_bound_viol"] = int(viol.sum())
+            row["n_bound_episodes"] = episodes(viol, gap)
+            rf = Rm[ok]
+            row["tightness"] = float(rf.max()) / float(bound) if rf.size else ""
+        misses = np.flatnonzero(miss | mt) if row["soak"] else np.array([], int)
+        row["_misses"] = [{"slot": int(i), "R_us": float(Rm[i]), "stall": int(st[i]),
+                           "miss_D": int(miss[i]), "miss_tight": int(mt[i])} for i in misses[:200]]
+    else:
+        row["n_slots"] = 0
+    row["_ev"] = ev
+    # AI side
+    cr = a["c_rung"]
+    row["n_chunks"] = int(cr.size)
+    rungs, wu = m.get("rungs") or [], m.get("work_units") or []
+    unit = {int(r): float(w) for r, w in zip(rungs, wu)}
+    w0, w1 = _measured_window_ns(m)
+    cd = a["c_done_ns"]
+    if mode == "naive_xproc" and m.get("xproc"):
+        x = m["xproc"]
+        row["ai_work_per_s"] = float(x["work_units"]) / float(x["elapsed_s"]) if x.get(
+            "elapsed_s") else 0.0
+    elif w1 > w0 and mode != "alone":
+        inwin = (cd >= w0) & (cd <= w1)
+        work = sum(unit.get(int(r), 0.0) for r in cr[inwin])
+        row["ai_work_per_s"] = work / ((w1 - w0) / 1e9)
+    if row["ai_work_per_s"] != "":
+        if ref.get("ai_alone_rate"):
+            row["ai_norm"] = row["ai_work_per_s"] / ref["ai_alone_rate"]
+            if ref.get("c_ran_us") is not None:
+                ceil_ = 1.0 - ref["c_ran_us"] / float(m["period_us"])
+                if ceil_ > 0:
+                    row["ai_vs_ceiling"] = row["ai_norm"] / ceil_
+    wc = a["c_wcet_us"].astype(np.float64)
+    dur = (a["c_done_ns"] - a["c_issue_ns"]) / 1000.0
+    fin = (a["c_done_ns"] >= 0) & np.isfinite(wc) & (a["c_planned_cross"] == 0)
+    row["n_overrun"] = int((dur[fin] > wc[fin]).sum()) if cr.size else 0
+    done = a["c_done_ns"] >= 0
+    row["_median_chunk_us"] = float(np.median(dur[done])) if done.any() else float("nan")
+    return row
+
+
+def _load_run(run_dir: str) -> tuple[list[Block], dict | None, dict | None]:
+    files = sorted(glob.glob(os.path.join(run_dir, "blocks", "*.npz")))
+    blocks = [load_block(f) for f in files]
+    blocks.sort(key=lambda b: (b.meta.get("order", 0), b.path))
+    calib = meta = None
+    for name in ("calib.json", "meta.json"):
+        p = os.path.join(run_dir, name)
+        if os.path.exists(p):
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    obj = json.load(fh)
+            except ValueError as e:
+                raise BadInput(f"{p}: invalid JSON: {e}") from None
+            if name == "calib.json":
+                calib = obj
+            else:
+                meta = obj
+    return blocks, calib, meta
+
+
+def reference(blocks: list[Block], episode_gap: int = 16) -> dict:
+    """Per-session references: mean ai_alone throughput and median alone execution span."""
+    rates, xs = [], []
+    for b in blocks:
+        mode = b.meta.get("mode")
+        if mode == "ai_alone" and b.meta.get("valid"):
+            r = summarize_block(b, {"episode_gap": episode_gap})["ai_work_per_s"]
+            if r != "":
+                rates.append(r)
+        elif mode == "alone" and b.arrays["s_release_ns"].size:
+            d = derive(b)
+            x = d.X[d.measured & np.isfinite(d.X)]
+            if x.size:
+                xs.append(x)
+    return {"ai_alone_rate": float(np.mean(rates)) if rates else None,
+            "c_ran_us": float(np.median(np.concatenate(xs))) if xs else None,
+            "episode_gap": episode_gap}
+
+
+def summarize_run(run_dir) -> list[dict]:
+    blocks, _, meta = _load_run(str(run_dir))
+    gap = 16
+    if meta and isinstance(meta.get("config"), dict):
+        gap = int(meta["config"].get("analysis", {}).get("episode_gap_slots", 16))
+    ref = reference(blocks, gap)
+    return [summarize_block(b, ref) for b in blocks]
+
+
+def write_summary(run_dir, rows) -> None:
+    with open(os.path.join(run_dir, "summary.csv"), "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(SUMMARY_COLUMNS)
+        for r in rows:
+            w.writerow([_csv_cell(r.get(c, "")) for c in SUMMARY_COLUMNS])
+
+
+def _csv_cell(v):
+    if isinstance(v, float):
+        if math.isinf(v):
+            return "inf" if v > 0 else "-inf"
+        if math.isnan(v):
+            return ""
+        return f"{v:.6g}"
+    return v
+
+
+# ----------------------------------------------------------------------------- claims
+
+@dataclass
+class SessionData:
+    run_id: str
+    tenant: str
+    calib: dict
+    rows: list[dict]
+    simulated: bool = False
+    demo: bool = False
+    extra: dict = field(default_factory=dict)
+
+
+def _ev(row, key, nostall=False):
+    e = row.get("_ev", {}).get(key)
+    if not e:
+        return 0, 0
+    return (e["n_ns"], e["ep_ns"]) if nostall else (e["n"], e["ep"])
+
+
+def _pool(rows, key, nostall=False):
+    n_ev = ep = n = 0
+    for r in rows:
+        a, b = _ev(r, key, nostall)
+        n_ev += a
+        ep += b
+        n += int(r.get("n_slots") or 0)
+    return n_ev, ep, n
+
+
+def compare_floor(cond_rows, floor_rows, key, nostall=False) -> dict:
+    """Episode comparison with the floor: 'above', 'not_above' or 'undetermined'."""
+    k1, e1, n1 = _pool(cond_rows, key, nostall)
+    k0, e0, n0 = _pool(floor_rows, key, nostall)
+    if n1 == 0 or n0 == 0:
+        return {"verdict": "undetermined", "reason": "no slots", "e1": e1, "n1": n1, "e0": e0,
+                "n0": n0, "k1": k1, "k0": k0, "p": None}
+    p = episode_test(e1, n1, e0, n0)
+    every = all(_ev(r, key, nostall)[0] > 0 for r in cond_rows)
+    # Sustained failure: a block that misses continuously forms ONE episode, which leaves the
+    # episode test without power (1 episode against 0 gives p = n1 / (n0 + n1)). The episode
+    # test exists to stop a single clustered burst from counting as many events, not to hide a
+    # condition that is failing all the time, so a per-slot rate at or above the claim A-i
+    # threshold, max(100 * p0, 1e-2), in every block is "above" whatever the episode count.
+    thr = max(100.0 * k0 / n0, 1e-2)
+    gross = bool(cond_rows) and all(
+        _ev(r, key, nostall)[0] >= thr * max(1, int(r.get("n_slots") or 0)) for r in cond_rows)
+    if gross:
+        v = "above"
+    elif e1 == 0 or p > 0.05:
+        v = "not_above"
+    elif every and p < 0.01:
+        v = "above"
+    else:
+        v = "undetermined"
+    return {"verdict": v, "p": p, "e1": e1, "n1": n1, "e0": e0, "n0": n0, "k1": k1, "k0": k0,
+            "gross_rate": gross}
+
+
+def _rows(s: SessionData, mode=None, cond=None, soak=None, pattern="U", valid_only=True):
+    out = []
+    for r in s.rows:
+        if mode is not None and r.get("mode") != mode:
+            continue
+        if cond is not None and r.get("cond_id") != cond:
+            continue
+        if soak is not None and bool(r.get("soak")) != soak:
+            continue
+        if pattern is not None and (r.get("pattern") or "U") != pattern:
+            continue
+        out.append(r)
+    return out
+
+
+def _rate(row, key):
+    n = int(row.get("n_slots") or 0)
+    return _ev(row, key)[0] / n if n else 0.0
+
+
+def session_status(s: SessionData) -> dict:
+    alone = _rows(s, mode="alone", pattern=None)
+    reasons = []
+    k, e0, n0 = _pool(alone, "D")
+    p0 = k / n0 if n0 else None
+    if not alone or not n0:
+        reasons.append("no alone blocks")
+    else:
+        if p0 > 1e-3:
+            reasons.append(f"alone miss rate {p0:.2e} > 1e-3")
+        if e0 / len(alone) > 1:
+            reasons.append(f"{e0} miss episodes in {len(alone)} alone blocks (> 1 per block)")
+    xg = [r["xg_p99"] for r in alone if r.get("xg_p99") not in ("", None)]
+    xg_p99 = max(xg) if xg else None
+    if xg_p99 is not None and xg_p99 > 50:
+        reasons.append(f"X - G p99 {xg_p99:.1f} us > 50 us in alone blocks")
+    eps_c = s.calib.get("eps_c")
+    if eps_c is not None and eps_c > 1e-3:
+        reasons.append(f"disturbance rate eps_C {eps_c:.2e} > 1e-3")
+    bad = [r["cond_id"] for r in s.rows if not r.get("valid")]
+    if bad:
+        reasons.append(f"invalid blocks: {', '.join(sorted(set(bad)))}")
+    return {"run_id": s.run_id, "tenant": s.tenant, "status": "INCONCLUSIVE" if reasons else "OK",
+            "reasons": reasons, "p0": p0, "e0": e0, "n0": n0, "eps_c": eps_c, "xg_p99": xg_p99}
+
+
+def _a_i(s: SessionData, mode: str, key: str) -> dict:
+    alone = _rows(s, mode="alone", pattern=None)
+    k0, _, n0 = _pool(alone, key)
+    p0 = k0 / n0 if n0 else 0.0
+    thr = max(100 * p0, 1e-2)
+    rows = _rows(s, mode=mode, soak=False)
+    rates = [_rate(r, key) for r in rows]
+    return {"holds": bool(rows) and all(x >= thr for x in rates), "rates": rates,
+            "threshold": thr, "reps": len(rows)}
+
+
+def _a_ii(s: SessionData) -> dict:
+    by = {}
+    for r in _rows(s, mode="chunk", soak=False):
+        by.setdefault(r["rung"], []).append(r)
+    xs, ys = [], []
+    for rung, rows in sorted(by.items(), key=lambda kv: float(kv[0])):
+        if sum(int(r.get("n_drop") or 0) for r in rows):
+            continue
+        y = [r["resp_p999"] for r in rows if r.get("resp_p999") not in ("", None)]
+        x = [r["_median_chunk_us"] for r in rows if r.get("_median_chunk_us") is not None]
+        if y and x and all(math.isfinite(v) for v in y + x):
+            xs.append(float(np.mean(x)))
+            ys.append(float(np.mean(y)))
+    if len(xs) < 4:
+        return {"attribution": "not determinable", "n_rungs": len(xs)}
+    slope, icpt, r2 = ols(xs, ys)
+    hol = slope >= 0.5 and r2 >= 0.8
+    return {"attribution": "head-of-line-like" if hol else "contention-dominated",
+            "slope": slope, "intercept": icpt, "r2": r2, "n_rungs": len(xs), "x_us": xs, "y_us": ys}
+
+
+def _clean_relative(cmp: dict) -> str:
+    if cmp["k1"] == 0 and cmp["k0"] == 0:
+        return "PASS-clean"
+    if cmp["k0"] > 0 and cmp["verdict"] == "not_above":
+        return "PASS-relative"
+    return "FAIL"
+
+
+def _c_checks(s: SessionData, cond_rows, floor_rows, key, soak_cond, soak_floor) -> dict:
+    out: dict = {}
+    ci_c, ci_f = (soak_cond, soak_floor) if soak_cond and soak_floor else (cond_rows, floor_rows)
+    cmp = compare_floor(ci_c, ci_f, key, nostall=True)
+    out["C-i"] = _clean_relative(cmp)
+    n = cmp["n1"]
+    out["C-i_numbers"] = dict(cmp, evaluated_on="soak" if ci_c is soak_cond else "regular blocks")
+    if out["C-i"] == "PASS-clean" and n:
+        out["C-i_statement"] = (f"miss probability per slot below 3/N = {rule_of_three(n):.2g} "
+                                f"(one-sided 95 %, N = {n}); this does not exclude rarer misses")
+    out["misses"] = [dict(m, cond_id=r["cond_id"]) for r in ci_c for m in r.get("_misses", [])]
+    # C-ii: bound violations vs alone violations of C_hat + J_hat
+    viol = sum(int(r.get("n_bound_viol") or 0) for r in cond_rows)
+    vep = sum(int(r.get("n_bound_episodes") or 0) for r in cond_rows)
+    n1 = sum(int(r.get("n_slots") or 0) for r in cond_rows)
+    fviol = sum(int(r.get("n_bound_viol") or 0) for r in floor_rows)
+    fep = sum(int(r.get("n_bound_episodes") or 0) for r in floor_rows)
+    n0 = sum(int(r.get("n_slots") or 0) for r in floor_rows)
+    p = episode_test(vep, n1, fep, n0) if n1 and n0 else 1.0
+    cmp2 = {"k1": viol, "k0": fviol, "e1": vep, "e0": fep, "n1": n1, "n0": n0, "p": p,
+            "verdict": "not_above" if (vep == 0 or p > 0.05) else "above"}
+    out["C-ii"] = _clean_relative(cmp2)
+    tight = [r["tightness"] for r in cond_rows if r.get("tightness") not in ("", None)]
+    out["C-ii_numbers"] = dict(cmp2, tightness=max(tight) if tight else None)
+    # C-iii: assumption audit
+    chunks = sum(int(r.get("n_chunks") or 0) for r in cond_rows)
+    over = sum(int(r.get("n_overrun") or 0) for r in cond_rows)
+    ok = (over <= 1e-3 * chunks) if chunks else True
+    audit = {"n_chunks": chunks, "n_overrun": over}
+    for col in ("n_exceed_c", "n_exceed_j"):
+        k1 = sum(int(r.get(col) or 0) for r in cond_rows)
+        k0 = sum(int(r.get(col) or 0) for r in floor_rows)
+        pv = episode_test(k1, max(n1, 1), k0, max(n0, 1))
+        audit[col] = {"cond": k1, "alone": k0, "p": pv}
+        ok = ok and (k1 == 0 or pv > 0.05)
+    out["C-iii"] = "PASS" if ok else "FAIL"
+    out["C-iii_numbers"] = audit
+    return out
+
+
+def _norms(rows):
+    return [float(r["ai_norm"]) for r in rows if r.get("ai_norm") not in ("", None)]
+
+
+def _c_tenant(s: SessionData, key: str, d_eval_us) -> dict:
+    beta0 = [r for r in _rows(s, mode="slotguard", soak=False) if float(r.get("beta_us") or 0) == 0]
+    floor = _rows(s, mode="alone", soak=False)
+    soak_c = [r for r in _rows(s, mode="slotguard", soak=True) if float(r.get("beta_us") or 0) == 0]
+    soak_f = _rows(s, mode="alone", soak=True)
+    res = _c_checks(s, beta0 + soak_c, floor + soak_f, key, soak_c, soak_f)
+    # C-iv dynamic vs static
+    ratios = {}
+    civ = None
+    for pat in ("U", s.calib.get("_variable_pattern") or "DDDDU"):
+        dyn = _norms([r for r in _rows(s, mode="slotguard", soak=False, pattern=pat)
+                      if float(r.get("beta_us") or 0) == 0])
+        sta = _norms(_rows(s, mode="static_tdm", soak=False, pattern=pat))
+        if dyn and sta:
+            ratios[pat] = {"slotguard": dyn, "static": sta,
+                           "ratio": (np.mean(dyn) / np.mean(sta)) if np.mean(sta) > 0 else None}
+            held = min(dyn) > max(sta)
+            civ = "PASS" if held or civ == "PASS" else "FAIL"
+    res["C-iv"] = civ or "n/a"
+    res["C-iv_numbers"] = ratios
+    norm = _norms(beta0)
+    gap, ws = s.calib.get("gap_us"), s.calib.get("w_hat_us") or []
+    starved = gap is not None and ws and min(ws) > gap
+    if norm and float(np.mean(norm)) >= 0.05:
+        res["C-v"] = "PASS"
+    else:
+        res["C-v"] = "starved-as-predicted" if starved else "FAIL"
+    res["C-v_numbers"] = {"ai_norm_mean": float(np.mean(norm)) if norm else None}
+    if d_eval_us is not None and s.calib.get("c_hat_us") is not None:
+        b = s.calib["c_hat_us"] + s.calib["j_hat_us"]
+        res["bound_le_d_eval"] = b <= d_eval_us
+    return res
+
+
+def _secondary(s: SessionData, key: str, d_eval_us) -> dict:
+    out = {}
+    floor = _rows(s, mode="alone", soak=False)
+    soak_f = _rows(s, mode="alone", soak=True)
+    betas = sorted({float(r["beta_us"]) for r in _rows(s, mode="slotguard")
+                    if float(r.get("beta_us") or 0) > 0})
+    for b in betas:
+        if d_eval_us is not None and s.calib.get("c_hat_us") is not None:
+            if s.calib["c_hat_us"] + b + s.calib["j_hat_us"] > d_eval_us:
+                out[str(int(b))] = {"label": "evidence about A3",
+                                    "skipped": "bound exceeds the evaluation deadline"}
+                continue
+        reg = [r for r in _rows(s, mode="slotguard", soak=False) if float(r["beta_us"]) == b]
+        sk = [r for r in _rows(s, mode="slotguard", soak=True) if float(r["beta_us"]) == b]
+        res = _c_checks(s, reg + sk, floor + soak_f, key, sk, soak_f if sk else [])
+        res["label"] = "evidence about A3"
+        out[str(int(b))] = res
+    return out
+
+
+def evaluate_claims(sessions: list[SessionData]) -> dict:
+    simulated = any(s.simulated for s in sessions)
+    demo = any(s.demo for s in sessions)
+    st = [session_status(s) for s in sessions]
+    ok = [s for s, x in zip(sessions, st) if x["status"] == "OK"]
+    run_t = {s.tenant for s in sessions}
+    not_run = [t for t in ("matmul", "mlp", "memcpy") if t not in run_t]
+    out = {"schema": 1, "simulated": simulated, "demo": demo,
+           "valid_for_claims": not (simulated or demo), "sessions": st, "not_run": not_run}
+    mm = next((s for s in ok if s.tenant == "matmul"), None)
+    # ---- claim A
+    A: dict = {"result": "INCONCLUSIVE", "where": [], "attribution": "not determinable",
+               "numbers": {}}
+    if mm is not None:
+        ai = {f"{m}@{k}": _a_i(mm, m, k) for m in ("naive", "naive_xproc") for k in ("D", "Dt")}
+        for s in ok:
+            if s.tenant != "matmul":
+                ai[f"{s.tenant}:naive@D"] = _a_i(s, "naive", "D")
+                ai[f"{s.tenant}:naive@Dt"] = _a_i(s, "naive", "Dt")
+        where = [w for m, w in (("naive", "in-process"), ("naive_xproc", "cross-process"))
+                 if ai[f"{m}@D"]["holds"]]
+        tight = [w for m, w in (("naive", "in-process"), ("naive_xproc", "cross-process"))
+                 if ai[f"{m}@Dt"]["holds"]]
+        a2 = _a_ii(mm)
+        A.update(numbers={"A-i": ai, "A-ii": a2}, attribution=a2["attribution"])
+        if where:
+            A.update(result="PASS", where=where)
+        elif tight:
+            A.update(result="PASS_TIGHT_ONLY", where=tight,
+                     note="interference reproduced only at a tight deadline")
+        else:
+            A["result"] = "FAIL"
+    # ---- D_eval
+    d_eval, key = None, "flag"
+    reason = "no in-process miss to fix: B and C use R > C_hat + J_hat (bound events)"
+    if mm is not None:
+        if A["numbers"]["A-i"]["naive@D"]["holds"]:
+            d_eval, key, reason = mm.calib["timing"]["deadline_us"], "D", "naive breaks D"
+        elif A["numbers"]["A-i"]["naive@Dt"]["holds"]:
+            d_eval, key = mm.calib["timing"]["tight_deadline_us"], "Dt"
+            reason = "naive breaks only the tight deadline D'"
+    else:
+        reason = "matmul session missing or inconclusive; B and C use R > C_hat + J_hat"
+    out["d_eval_us"], out["d_eval_reason"] = d_eval, reason
+    # ---- claim B
+    B: dict = {"result": "INCONCLUSIVE", "knob": "stream priorities (as PyTorch exposes them)",
+               "per_tenant": {}, "numbers": {}}
+    if A["result"] in ("PASS", "PASS_TIGHT_ONLY") and A["where"] == ["cross-process"]:
+        B["result"] = "NOT_APPLICABLE"
+        B["note"] = "stream priorities do not act across processes"
+    elif ok:
+        verdicts = []
+        for s in ok:
+            alone = _rows(s, mode="alone", pattern=None)
+            k0, _, n0 = _pool(alone, key)
+            p0 = k0 / n0 if n0 else 0.0
+            prio = _rows(s, mode="prio", soak=False)
+            cmp = compare_floor(prio, alone, key)
+            rate = cmp["k1"] / cmp["n1"] if cmp["n1"] else 0.0
+            if cmp["verdict"] == "above" and rate >= max(10 * p0, 1e-5):
+                v = "insufficient"
+            elif cmp["verdict"] == "not_above":
+                v = "restores floor"
+            else:
+                v = "undetermined"
+            verdicts.append(v)
+            B["per_tenant"][s.tenant] = {**cmp, "floor_verdict": cmp["verdict"], "verdict": v,
+                                         "rate": rate}
+        if "insufficient" in verdicts:
+            B["result"] = "PASS"
+        elif all(v == "restores floor" for v in verdicts):
+            B["result"] = "FAIL"
+    # ---- claim C
+    C: dict = {"result": "INCONCLUSIVE", "per_tenant": {}, "secondary_beta": {}}
+    for s in ok:
+        C["per_tenant"][s.tenant] = _c_tenant(s, key, d_eval)
+        C["secondary_beta"][s.tenant] = _secondary(s, key, d_eval)
+
+    def passed(r, full):
+        base = (r["C-i"].startswith("PASS") and r["C-ii"].startswith("PASS")
+                and r["C-iii"] == "PASS")
+        return base and (r["C-iv"] == "PASS" if full else True)
+
+    if C["per_tenant"]:
+        all_ok = all(passed(r, t == "matmul") for t, r in C["per_tenant"].items())
+        if not all_ok:
+            C["result"] = "FAIL"
+        elif "matmul" in C["per_tenant"]:
+            C["result"] = "PASS"
+    n_total = sum(sum(int(r.get("n_slots") or 0) for r in _rows(s, mode="slotguard", pattern=None))
+                  for s in ok)
+    where = "on the simulated GPU" if simulated else PLATFORM
+    if C["result"] == "PASS":
+        C["wording"] = (f"no miss and no bound violation beyond the platform floor in {n_total} "
+                        f"slots, with assumptions A1 to A5 audited, {where}")
+    elif C["result"] == "FAIL":
+        C["wording"] = (f"the gated scheduler did not stay within the platform floor or its "
+                        f"assumption audit in {n_total} slots, {where}")
+    else:
+        C["wording"] = "claim C could not be evaluated (see sessions and reasons)"
+    out["claims"] = {"A": A, "B": B, "C": C}
+    return _jsonable(out)
+
+
+def _jsonable(o):
+    if isinstance(o, dict):
+        return {str(k): _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v) for v in o]
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating, float)):
+        f = float(o)
+        if math.isnan(f):
+            return None
+        if math.isinf(f):
+            return "inf" if f > 0 else "-inf"
+        return f
+    if isinstance(o, np.bool_):
+        return bool(o)
+    return o
+
+
+def session_from_run(run_dir: str) -> SessionData:
+    rows = summarize_run(run_dir)
+    _, calib, meta = _load_run(run_dir)
+    if calib is None:
+        raise BadInput(f"{run_dir}: calib.json missing")
+    calib = dict(calib)
+    if meta and isinstance(meta.get("config"), dict):
+        calib["_variable_pattern"] = meta["config"].get("experiments", {}).get(
+            "variable_load_pattern", "DDDDU")
+    tenant = (meta or {}).get("tenant") or calib.get("tenant") or "matmul"
+    return SessionData(run_id=(meta or {}).get("run_id", os.path.basename(run_dir.rstrip("/"))),
+                       tenant=tenant, calib=calib, rows=rows,
+                       simulated=bool((meta or {}).get("simulated", calib.get("simulated"))),
+                       demo=bool((meta or {}).get("demo", False)))
+
+
+def _write_json(path, obj):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, indent=2)
+
+
+def analyze(run_dirs: list[str], out_dir: str | None) -> dict:
+    if not run_dirs:
+        raise BadInput("no run directory given")
+    sessions = []
+    for rd in run_dirs:
+        if not os.path.isdir(rd):
+            raise BadInput(f"{rd}: not a directory")
+        s = session_from_run(rd)
+        write_summary(rd, s.rows)
+        _write_json(os.path.join(rd, "claims.json"), evaluate_claims([s]))
+        sessions.append(s)
+    combined = evaluate_claims(sessions)
+    if out_dir and len(run_dirs) > 1:
+        os.makedirs(out_dir, exist_ok=True)
+        _write_json(os.path.join(out_dir, "claims.json"), combined)
+    return combined
+
+
+def result_lines(claims: dict) -> list[str]:
+    c = claims["claims"]
+    tag = " [SIMULATED]" if claims.get("simulated") else (" [demo, not valid for claims]"
+                                                          if claims.get("demo") else "")
+    lines = ["sessions: " + ", ".join(f"{s['tenant']}={s['status']}" for s in claims["sessions"]),
+             f"D_eval: {claims['d_eval_us']} ({claims['d_eval_reason']})",
+             f"claim A: {c['A']['result']} where={c['A']['where']} "
+             f"attribution={c['A']['attribution']}{tag}",
+             f"claim B: {c['B']['result']}{tag}",
+             f"claim C: {c['C']['result']}: {c['C']['wording']}{tag}"]
+    for s in claims["sessions"]:
+        if s["status"] != "OK":
+            lines.insert(1, f"  {s['tenant']} INCONCLUSIVE because: " + "; ".join(s["reasons"]))
+    for t, r in c["C"]["per_tenant"].items():
+        lines.append(f"  C[{t}]: C-i={r['C-i']} C-ii={r['C-ii']} C-iii={r['C-iii']} "
+                     f"C-iv={r['C-iv']} C-v={r['C-v']}")
+    return lines

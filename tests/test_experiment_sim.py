@@ -1,0 +1,146 @@
+import csv
+import glob
+import json
+import os
+import time
+
+import numpy as np
+import pytest
+
+from slotguard.analysis import CHUNK_ARRAYS, SLOT_ARRAYS, SUMMARY_COLUMNS, load_block
+from slotguard.cli import main
+from slotguard.experiment import block_plan, condition_matrix
+
+CAL = {"beta_max_us": 1270.4}
+
+
+def plan(cfg, tenant, **kw):
+    conds = condition_matrix(cfg, CAL, tenant, **{k: v for k, v in kw.items()
+                                                 if k in ("demo", "modes", "sim")})
+    return block_plan(cfg, conds, reps=kw.get("reps", 3), soak_min=kw.get("soak_min", 10),
+                      soak_bmax=kw.get("soak_bmax", False), seed=1)
+
+
+@pytest.mark.parametrize("tenant,n", [("matmul", 20), ("mlp", 14), ("memcpy", 14)])
+def test_blocks_per_repetition(cfg, tenant, n):
+    p = plan(cfg, tenant)
+    for rep in range(3):
+        blocks = [b for b in p if b.rep == rep and not b.cond.soak]
+        assert len(blocks) == n
+        assert blocks[0].cond.cond_id == "alone" and blocks[0].bracket == "start"
+        assert blocks[-1].cond.cond_id == "alone" and blocks[-1].bracket == "end"
+        assert blocks[-1].file == f"alone_rep{rep}_end.npz"
+    soaks = [b.cond.cond_id for b in p if b.cond.soak]
+    assert soaks == ["alone-soak", "slotguard-b0-soak"]
+    assert all(b.rep == 0 for b in p if b.cond.soak)
+
+
+def test_cond_ids(cfg):
+    ids = {b.cond.cond_id for b in plan(cfg, "matmul", soak_bmax=True)}
+    want = {"alone", "ai_alone", "naive", "naive_xproc", "prio", "static_tdm", "slotguard-b0",
+            "slotguard-b500", "slotguard-b1270", "static_tdm-pDDDDU", "slotguard-b0-pDDDDU",
+            "alone-soak", "slotguard-b0-soak", "slotguard-b1270-soak"}
+    want |= {f"chunk-r{r}" for r in cfg.tenants.matmul.rungs}
+    assert ids == want
+    ids = {b.cond.cond_id for b in plan(cfg, "memcpy")}
+    assert {"chunk-r2", "chunk-r32", "chunk-r256"} <= ids and "naive_xproc" not in ids
+
+
+def test_plan_deterministic_and_filtered(cfg):
+    a = [b.cond.cond_id for b in plan(cfg, "matmul")]
+    b = [b.cond.cond_id for b in plan(cfg, "matmul")]
+    assert a == b
+    p = plan(cfg, "matmul", modes=["prio"], reps=1, soak_min=0)
+    assert {x.cond.cond_id for x in p} == {"alone", "ai_alone", "prio"}
+
+
+def test_demo_conditions(cfg):
+    p = plan(cfg, "matmul", demo=True, reps=1, soak_min=0)
+    assert [b.cond.cond_id for b in p][0] == "alone"
+    assert {b.cond.cond_id for b in p} == {"alone", "ai_alone", "naive", "naive_xproc", "prio",
+                                           "chunk-r256", "static_tdm", "slotguard-b0"}
+
+
+@pytest.fixture(scope="module")
+def sim_run(tmp_path_factory):
+    out = tmp_path_factory.mktemp("sim")
+    t = time.time()
+    assert main(["sim", "--out", str(out)]) == 0
+    took = time.time() - t
+    runs = glob.glob(os.path.join(out, "*-sim"))
+    assert len(runs) == 1
+    return runs[0], took
+
+
+def test_sim_writes_everything(sim_run):
+    rd, took = sim_run
+    assert took < 120
+    for f in ("meta.json", "calib.json", "summary.csv", "claims.json"):
+        assert os.path.exists(os.path.join(rd, f)), f
+    with open(os.path.join(rd, "summary.csv")) as fh:
+        rows = list(csv.reader(fh))
+    assert rows[0] == SUMMARY_COLUMNS
+    claims = json.load(open(os.path.join(rd, "claims.json")))
+    assert claims["simulated"] is True and claims["valid_for_claims"] is False
+    meta = json.load(open(os.path.join(rd, "meta.json")))
+    assert meta["simulated"] and meta["kind"] == "sim"
+    for key in ("schema", "run_id", "kind", "simulated", "demo", "tenant", "seed", "config",
+                "calib", "capabilities", "versions", "git_commit", "device", "driver",
+                "wsl_kernel", "process", "gpu_clients", "blocks", "started", "finished", "argv"):
+        assert key in meta, key
+    for b in meta["blocks"]:
+        path = os.path.join(rd, b["file"])
+        assert os.path.exists(path), path
+        with np.load(path) as f:
+            for name, dt in {**SLOT_ARRAYS, **CHUNK_ARRAYS}.items():
+                assert f[name].dtype == dt, name
+            assert f["loop_hist"].dtype == np.int64 and f["loop_hist"].shape == (48,)
+        m = load_block(path).meta
+        assert m["simulated"] is True and m["cond_id"] == b["cond_id"]
+    assert len(rows) - 1 == len(meta["blocks"]) == 19
+    for p in ("demo.png", "timeline.png", "hol_slope.png", "pareto.png", "bound.png"):
+        assert os.path.getsize(os.path.join(rd, "plots", p)) > 1000
+
+
+def test_sim_results(sim_run):
+    rd, _ = sim_run
+    with open(os.path.join(rd, "summary.csv")) as fh:
+        rows = {r["cond_id"]: r for r in csv.DictReader(fh)}
+    sg = rows["slotguard-b0"]
+    assert int(sg["n_miss"]) == 0 and int(sg["n_bound_viol"]) == 0
+    assert int(rows["naive"]["n_miss"]) > 0
+    assert float(sg["ai_work_per_s"]) >= float(rows["static_tdm"]["ai_work_per_s"])
+    assert int(rows["alone"]["n_miss"]) == 0
+
+
+def test_xproc_core_avoids_dispatcher_cpu_and_sibling():
+    import os
+
+    from slotguard.experiment import xproc_core
+    avail = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else [0]
+    c = xproc_core(avail[0])
+    assert isinstance(c, int)
+    if len(avail) > 1:
+        assert c != avail[0] and c in avail
+
+
+def test_fifo_refused_under_rt_throttling(monkeypatch):
+    import builtins
+    import io
+
+    from slotguard import experiment as ex
+    real_open = builtins.open
+
+    def fake_open(path, *a, **k):
+        if path == "/proc/sys/kernel/sched_rt_runtime_us":
+            return io.StringIO("950000\n")
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    monkeypatch.delenv("SLOTGUARD_NO_FIFO", raising=False)
+    monkeypatch.setattr(ex.platform, "release", lambda: "5.15.167.4-microsoft-standard-WSL2")
+    assert "throttling" in ex._fifo_refusal()
+    monkeypatch.setattr(ex.platform, "release", lambda: "6.18.40.1-microsoft-standard-WSL2")
+    assert ex._fifo_refusal() is None
+    monkeypatch.setenv("SLOTGUARD_NO_FIFO", "1")
+    assert ex._fifo_refusal() is not None

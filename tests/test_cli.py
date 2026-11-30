@@ -1,0 +1,99 @@
+import os
+import shutil
+
+import pytest
+
+from slotguard.cli import build_parser, main
+
+
+@pytest.mark.parametrize("argv", [
+    ["probe"], ["probe", "--out", "x.json", "--greenctx", "--dry-run"],
+    ["calibrate", "--tenant", "mlp", "--short", "--out", "c.json", "--dry-run"],
+    ["demo", "--out", "runs", "--dry-run"],
+    ["run", "--tenant", "matmul", "--modes", "prio", "slotguard", "--reps", "2", "--no-soak",
+     "--soak-min", "1", "--soak-bmax", "--calib", "c.json", "--out", "r", "--dry-run"],
+    ["analyze", "a", "b", "--out", "d"], ["plot", "a", "--out", "d"], ["sim", "--out", "r"],
+    ["--debug", "calibrate", "--backend", "sim"],
+])
+def test_parses(argv):
+    a = build_parser().parse_args(argv)
+    assert callable(a.func)
+
+
+def test_run_requires_tenant(capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["run"])
+    assert e.value.code != 0
+    assert "usage" in capsys.readouterr().err
+
+
+def test_dry_runs(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main(["probe", "--dry-run", "--out", "caps.json"]) == 0
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln[:1] == "P" and ln[1:2].isdigit()]
+    assert len(lines) == 9 and "RESULT: OK" in out
+    assert sum("SKIP (no CUDA device)" in ln for ln in lines) == 6
+    import json
+    caps = json.load(open("caps.json"))
+    assert caps["schema"] == 1 and set(caps["checks"]) == {f"P{i}" for i in range(1, 10)}
+    assert set(caps["decisions"]) == {"flush", "relax_timing", "substitute_stages",
+                                      "prio_levels", "greenctx"}
+    for c in caps["checks"].values():
+        assert c["status"] in ("PASS", "WARN", "FAIL", "SKIP", "ERROR")
+    assert main(["calibrate", "--dry-run"]) == 0
+    assert main(["demo", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "9 per repetition" in out
+    assert main(["run", "--tenant", "matmul", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "20 per repetition x 3, 2 soak" in out and "estimated wall time" in out
+    assert main(["run", "--tenant", "mlp", "--dry-run", "--soak-bmax"]) == 0
+    assert "14 per repetition x 3, 3 soak" in capsys.readouterr().out
+    assert main(["run", "--tenant", "memcpy", "--dry-run"]) == 0
+    assert "14 per repetition" in capsys.readouterr().out
+
+
+def _cuda():
+    try:
+        import torch
+        return torch.cuda.is_available()
+    except ImportError:
+        return False
+
+
+@pytest.mark.skipif(_cuda(), reason="checks the no-CUDA path")
+@pytest.mark.parametrize("argv", [["probe"], ["calibrate"], ["demo"], ["run", "--tenant",
+                                                                        "matmul"]])
+def test_gpu_commands_exit_3_without_cuda(tmp_path, monkeypatch, capsys, argv):
+    monkeypatch.chdir(tmp_path)
+    assert main(argv) == 3
+    err = capsys.readouterr().err
+    assert "CUDA is not available to PyTorch" in err and "slotguard sim" in err
+
+
+def test_analyze_bad_input_returns_4(tmp_path, capsys):
+    rd = tmp_path / "run"
+    (rd / "blocks").mkdir(parents=True)
+    (rd / "calib.json").write_text("{}")
+    (rd / "blocks" / "alone_rep0.npz").write_bytes(b"PK\x03\x04truncated")
+    assert main(["analyze", str(rd)]) == 4
+    assert "error:" in capsys.readouterr().err
+    assert main(["analyze", str(tmp_path / "missing")]) == 4
+
+
+def test_bad_config_returns_4(tmp_path):
+    p = tmp_path / "c.yaml"
+    p.write_text("timing: {period_us: -1}\n")
+    assert main(["run", "--tenant", "matmul", "--config", str(p), "--dry-run"]) == 4
+
+
+def test_analyze_and_plot_on_copy_of_sim(tmp_path, capsys):
+    assert main(["sim", "--out", str(tmp_path)]) == 0
+    rd = next(p for p in tmp_path.iterdir() if p.is_dir())
+    shutil.rmtree(rd / "plots")
+    os.remove(rd / "summary.csv")
+    assert main(["analyze", str(rd), str(rd), "--out", str(tmp_path / "comb")]) == 0
+    assert (rd / "summary.csv").exists() and (tmp_path / "comb" / "claims.json").exists()
+    assert main(["plot", str(rd)]) == 0
+    assert len(list((rd / "plots").glob("*.png"))) == 5

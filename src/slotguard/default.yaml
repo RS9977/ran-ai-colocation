@@ -1,0 +1,45 @@
+seed: 1
+timing:
+  period_us: 500
+  deadline_us: 1500
+  tight_deadline_us: 500
+  warmup_s: 2
+  block_s: 30
+  reps: 3
+  soak_min: 10
+  max_backlog: 8
+  stall_us: 100
+  cpu_core: 2
+ran:
+  preset: auto            # auto | S | M | L
+  pattern: "U"
+  priority: -3            # used by prio, static_tdm, slotguard; 0 elsewhere
+calib:
+  rho: 0.25
+  k_out: 2.0              # disturbance rule; .inf = plain maximum
+  ran_slots: 100000       # 20000 with --short
+  chunk_reps: 2000        # 500 with --short
+  rehearsal_s: 30         # 10 with --short
+tenants:
+  matmul: {n: 2048, rungs: [16, 32, 64, 128, 256, 512, 1024, 2048]}
+  mlp:    {d_in: 256, hidden: 512, d_out: 16, lr: 0.01, rungs: [64, 256, 1024, 4096]}
+  memcpy: {buffer_mb: 256, rungs: [2, 8, 32, 128, 256]}
+modes:
+  naive:          {depth: 2}
+  naive_xproc:    {enabled: true, tenants: [matmul]}
+  prio:           {depth: 2}
+  chunk:          {depth: 1, rungs: {matmul: all, default: [min, mid, max]}}
+  static_tdm:     {guard_us: 20}
+  slotguard:      {beta_us: [0, 500, max], guard_us: 20, cpu_guard_us: 10}
+  chunk_prio:     {enabled: false, depth: 1, rungs: [min, mid, max]}        # OPTIONAL
+  slotguard_auto: {enabled: false, backoff_init: 8, backoff_max: 512}       # OPTIONAL (E7)
+  greenctx:       {enabled: false, splits: [[4, 16], [8, 12], [12, 8]]}     # OPTIONAL (M4)
+experiments:
+  variable_load_pattern: "DDDDU"          # E6
+analysis:
+  episode_gap_slots: 16
+memory:
+  cap_gib: 1.5              # PyTorch allocator only
+  min_free_gib: 2.2
+platform:
+  nvidia_smi_exe: /mnt/c/Windows/System32/nvidia-smi.exe

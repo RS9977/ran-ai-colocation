@@ -1,0 +1,224 @@
+# ran-ai-colocation (SlotGuard)
+
+A small measurement study of GPU sharing between a hard-deadline periodic workload (a synthetic 5G
+RAN slot pipeline, one slot every 0.5 ms) and best-effort AI work, on a single laptop GPU. It
+reproduces the interference, tests whether CUDA stream priorities are enough to remove it, and
+evaluates a slot-aware scheduler that admits AI work only in bounded chunks, so that the RAN
+response time has an analytic bound whose assumptions are audited in every run.
+
+**Status:** GPU code paths are written but were developed without access to a GPU; run stages 1 to 3
+below to validate them on your machine. The simulator, the scheduler, the dispatcher loop and the
+analysis are tested on CPU (`pytest -m "not gpu"`, `slotguard sim`). No GPU result exists yet.
+
+The full design, including every definition and pass/fail criterion, is in
+[docs/DESIGN.md](docs/DESIGN.md).
+
+Open points that only a run on the GPU can settle, each reported by `slotguard probe` or by the
+session itself: whether every stage of the slot (cuFFT, complex matmul, `index_add_`) and the
+whole-network training step capture as CUDA graphs (a stage that does not is replaced by an
+equal-cost matmul, and that is recorded); whether the driver applies a stream's priority to a graph
+launched on it; how large the launch-to-start latency is under WSL2 (a session is INCONCLUSIVE if
+the CPU-side and GPU-side spans of the RAN alone differ by more than 50 us at p99); and whether the
+green-context driver calls work at all on this stack (optional probe, expected not to).
+
+## The problem
+
+GPU-accelerated 5G physical layers (for example NVIDIA Aerial cuPHY) process one slot every 0.5 ms
+at 30 kHz subcarrier spacing, and uplink processing has to complete within roughly 1.5 ms. Operators
+want to use the idle capacity of the same GPU for AI inference or training ("AI-RAN"). Published
+systems report that a co-located AI workload makes the physical layer miss slot deadlines: CUDA
+kernels are not preempted at fine granularity, so short RAN kernels wait behind long AI kernels
+(head-of-line blocking), and even when they run concurrently they contend for SMs, L2 cache and
+memory bandwidth. A missed slot deadline is a fronthaul timing violation. The physical layer is a hard
+real-time workload, so a percentile latency target is the wrong success criterion; what is needed
+is a bound.
+
+| Mechanism | What it gives | What it does not give |
+|---|---|---|
+| MIG | Hard static partition | Reconfiguration needs an idle GPU and takes seconds; not on all GPUs |
+| MPS thread percentage | SM share cap | No memory or bandwidth isolation |
+| Stream priorities | Preference among pending work in one context | No preemption of running kernels |
+| Green contexts | SM partition, fast switching between pre-created contexts | Immutable once created; no L2 / bandwidth isolation |
+
+Related systems build on these: MPS partitioning (YinYangRAN), learned per-slot SM-demand
+prediction with SM masks (Eunoia, arXiv 2610.15404), pre-created green-context pairs plus rewritten
+ML kernels to guard memory bandwidth (Beaver, arXiv 2610.02522), ladders of green-context profiles
+(ScaleRAN, arXiv 2610.23072), co-located foundation-model training (Weaver, arXiv 2609.35276). All
+of them report empirical tail percentiles (p99, p99.9). Mechanism figures quoted in those papers
+were measured on datacenter GPUs and are properties of those systems, not of the machine used here.
+
+## The idea
+
+One dispatcher thread releases a RAN slot (a pre-captured CUDA graph) every `T = 500 us` and is the
+only code that submits GPU work. AI tenants expose a ladder of chunk sizes with measured duration
+bounds `W_hat[c]`. A chunk may start at time `now` only if
+
+- (R0) no other AI chunk is outstanding, (R1) the RAN stream is idle,
+- (R3) `now + W_hat[c] + guard <= r_next + beta` (the largest rung that fits is chosen),
+- (R4) its launch call returns before the next release is due.
+
+With `C_hat` the slot execution bound and `J_hat` the release-jitter bound, both calibrated before
+the run, the response time of every slot satisfies
+
+```
+R  <=  C_hat + beta + J_hat  <=  D      (beta <= beta_max = D - C_hat - J_hat)
+```
+
+under these assumptions, each of which is audited in every run:
+
+- **A1** execution bounds: a slot on a GPU without AI work finishes within `C_hat`; a chunk issued
+  into an idle GPU finishes within `W_hat[c]`.
+- **A2** release jitter: every slot is launched by `r_k + J_hat`.
+- **A3** sharing is no worse than serial execution (needed only for `beta > 0`; this is a hypothesis
+  that the experiment tests, not a result of equal standing).
+- **A4** stability: `C_hat <= T`.
+- **A5** no other process submits GPU work.
+
+With `beta = 0` the AI work only fills the idle gaps between slots (temporal isolation: no
+head-of-line blocking, no SM or bandwidth contention, A3 unused). The bound is derived; its inputs
+are measured, not proven, so a claim is always "no miss and no bound violation beyond the platform
+floor in N slots, with A1 to A5 audited", never an unconditional statement.
+
+What is dynamic: the chunk size is chosen at every decision from the time actually left, so the
+scheduler uses slots that finish early and lighter slots in a variable-load pattern. The baseline
+`static_tdm` is a classical time-division reservation with the same bound: one fixed chunk per slot
+at a fixed offset, sized for the worst-case slot. (A static table that was *given* the light/heavy
+pattern would recover part of the difference; the dynamic rule needs no such knowledge.)
+
+## Results
+
+| Claim | Result |
+|---|---|
+| A: co-location breaks slot deadlines (in-process / cross-process), with attribution | not yet run |
+| B: stream priorities alone do not restore the RAN-alone behaviour | not yet run |
+| C: bounded-blocking admission stays within the platform floor and beats the static reservation | not yet run |
+| Platform floor (RAN alone: misses, bound violations) | not yet run |
+
+This table is filled from `claims.json` after the sessions of stages 4 to 6. Results will be stated
+"on a laptop GPU under WSL2", including any claim that fails.
+
+## Quick start: staged run plan
+
+Installation on the GPU machine (clone inside the WSL filesystem, not under `/mnt/c`). PyTorch is
+not a dependency of `pip install -e .`; the existing CUDA build of PyTorch is used:
+
+```
+git clone https://github.com/RS9977/ran-ai-colocation && cd ran-ai-colocation
+pip install -e ".[dev]"
+```
+
+On a machine without a GPU, install the CPU build of PyTorch first (`pip install torch --index-url
+https://download.pytorch.org/whl/cpu`); the simulator itself does not need PyTorch.
+
+Environment checklist before any GPU stage: mains power; performance power profile; NVIDIA power
+management "prefer maximum performance"; display driven by the integrated GPU; no other GPU clients;
+no browser video. Do not go past a red stop condition.
+
+| Stage | Command | Time | What you get | Stop if |
+|---|---|---|---|---|
+| 0. No GPU | `pytest -m "not gpu"` then `slotguard sim` | 2 min | The bound holding (and breaking under a violated assumption) on the simulator; simulated plots | a test fails |
+| 1. Probe | `slotguard probe` | 1 min | `capabilities.json`; one line per check P1 to P8 | P1, P3 (whole slot) or P4 fails. P7 failing means: rerun everything with `T = 1 ms` |
+| 2. Calibrate | `slotguard calibrate --tenant matmul` | 3 min | `calib.json`: RAN preset, `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, feasibility line | `C_hat > T` even for preset S at `T = 1 ms`, or disturbance rate above 1e-3 |
+| 3. Demo | `slotguard demo` | under 10 min | `runs/<id>/plots/demo.png` for `alone`, `naive`, `naive_xproc`, `prio`, `chunk`, `static_tdm`, `slotguard-b0` from 10 s blocks | neither `naive` nor `naive_xproc` separates from `alone`: stop and rethink |
+| 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, five plots | session INCONCLUSIVE: fix the environment and repeat |
+| 5. Other tenants | `slotguard run --tenant mlp`, `slotguard run --tenant memcpy` | about 50 min each | Per-tenant results | as stage 4 |
+| 6. Combine | `slotguard analyze runs/A runs/B runs/C --out runs/combined`, then `slotguard plot runs/A runs/B runs/C --out runs/combined` | 1 min | Combined `claims.json` and figures | |
+| 7. Optional | `--soak-bmax`, `--soak-min 60`, `slotguard_auto`, `chunk_prio`, `probe --greenctx` | as needed | Secondary results | |
+
+After stage 1, `pytest -m gpu` runs the GPU smoke tests. Every GPU command accepts `--dry-run`, which
+prints the resolved configuration, the ordered block list and the estimated wall time without
+touching CUDA. Exit codes: 0 success, 2 a blocking check failed, 3 CUDA not available, 4 malformed
+input; `--debug` shows full tracebacks.
+
+## Try it without a GPU
+
+```
+pytest -m "not gpu"      # policy, dispatcher, simulator, guarantee tests, analysis, CLI
+slotguard sim            # the in-process condition matrix on a simulated GPU, about 15 s
+```
+
+The simulator models the GPU as one non-preemptive server in virtual time with stand-in service
+times. It shows that the bound holds when its assumptions hold and that it can break at `beta > 0`
+when A3 is violated (`overlap_penalty > 0`). Every output is labelled SIMULATED; a simulated pass says
+nothing about a real GPU, and the claim lines of a simulated run are computed from one short
+repetition only. One rule goes beyond the episode test described below: a condition whose per-slot
+miss rate is at least max(100 x floor, 1e-2) in every block counts as "above the floor" even if its
+misses form a single unbroken episode (a block that misses all the time is one episode, which the
+episode test alone cannot separate from the floor).
+
+## How it is measured
+
+- `r_k = t0 + k*T`: nominal release (absolute, no drift; the dispatcher busy-spins).
+- Jitter `J_k`: release to the return of the slot's launch call. Execution span `X_k`: launch-call
+  return to completion detection. Response `R_k = J_k + X_k`, the primary metric; completion is
+  detected at most one loop iteration late, so `R_k` is conservative. `G_k` (CUDA events) is a
+  cross-check.
+- Miss: `R_k > D`, or the slot was dropped (more than 8 slots outstanding), or unfinished. Every
+  result is also evaluated at the tight deadline `D' = T`. Dropped and unfinished slots are censored
+  (`+inf`), never left out.
+- Episodes: misses cluster, so comparisons use episodes (runs of flagged slots fewer than 16 slots
+  apart) and the conditional binomial test for two Poisson rates.
+- Platform floor: the RAN running alone, bracketing every repetition and in a 10-minute soak. A
+  session is INCONCLUSIVE if the floor is too noisy. The scheduler's claim is "no worse than the floor,
+  and zero when the floor is zero".
+- Disturbance rule: in calibration, samples above `k_out * p99.9` (default 2) are counted and
+  excluded from the maxima; their rate is reported, and above 1e-3 the session is INCONCLUSIVE.
+- Stall flags: a gap of more than 100 us between dispatcher loop iterations (not explained by a
+  launch call) flags every slot outstanding or released during it. Flagged slots are never removed;
+  counts are reported with and without them.
+- Process setup: the dispatcher is pinned to one CPU (`timing.cpu_core`) and asks for `SCHED_FIFO`
+  where that is permitted and safe for a busy-spinning thread (`SLOTGUARD_NO_FIFO=1` turns the
+  request off); what was obtained is printed and recorded in `meta.json`.
+
+## Limitations
+
+- **Synthetic L1.** Fixed shapes, no real decoding, no data-dependent early termination, one cell, no
+  fronthaul. Real slot load varies per slot, which makes `C_ran` harder to bound.
+- **Unrealistic slack.** The synthetic slot uses about a tenth of its deadline and never overlaps the
+  next slot; a loaded real L1 uses most of it. The tight-deadline column narrows this gap but does not
+  close it.
+- **Measured, not proven, bounds.** An observed maximum plus a margin is not a worst case, samples
+  classified as disturbances are excluded by a declared rule, and a ten-minute soak cannot exclude
+  rare events.
+- **Results are relative to a noisy platform.** Where the RAN alone already misses or exceeds the
+  bound, the scheduler can only be shown to add nothing.
+- **Only one existing knob is really tested:** stream priorities as PyTorch exposes them. MIG and MPS
+  are not available on the machine; green contexts probably cannot be driven from this stack.
+- **Cooperative AI tenant in the same process.** A real co-tenant is a separate, unmodified process;
+  enforcing bounded chunks there needs kernel rewriting or driver support.
+- **Single process as a stand-in for MPS.** The scheduler is never evaluated across processes;
+  `naive_xproc` only observes driver time-slicing between processes.
+- **Opaque platform scheduler.** Under WSL2 the GPU is scheduled by the Windows display driver model;
+  a datacenter Linux host behaves differently.
+- **Python dispatcher.** Tens of microseconds of launch overhead and loop jitter that a C++ dispatcher
+  on an isolated core would not have; this inflates `J` and reduces AI throughput.
+- **Throughput cost is structural.** Temporal isolation caps AI at `1 - C_ran/T` of GPU time; spatial
+  sharing keeps more throughput but offers no bound of this kind.
+- **Non-splittable workloads.** A training step longer than `beta_max` is never admitted.
+- **One GPU, one machine, one driver version.**
+
+## What a real deployment would need
+
+1. A real PUSCH pipeline (cuPHY / pyAerial, or a Sionna-based receiver) with per-slot load known one
+   slot ahead from the MAC schedule.
+2. The dispatcher outside the tenant process: a C++ admission service on an isolated core, tenants
+   under MPS that request a time budget before each chunk.
+3. Bounded AI kernels without hand rewriting: a compiler pass that splits long kernels or inserts
+   yield points, so that `W_hat` is enforced by construction rather than measured.
+4. Temporal gating for the RAN's critical window combined with spatial sharing (green contexts) for
+   the rest, with a measured memory-bandwidth interference term.
+5. Probabilistic execution-time bounds (extreme-value analysis) and a bound on miss probability per
+   hour of operation.
+6. Several AI tenants with priorities and budgets, shedding the lowest priority first.
+
+## Hardware and software
+
+Developed for: NVIDIA GeForce RTX 3050 Ti Laptop GPU (Ampere, 20 SMs, 4 GiB), Windows with WSL2
+(Ubuntu 22.04), PyTorch 2.4.1 built for CUDA 12.1, Python 3.12. CI runs CPU-only on Ubuntu with
+Python 3.12. The design targets this one machine; numbers from it are not general.
+
+## License and citing related work
+
+MIT, see [LICENSE](LICENSE). When referring to the related systems, cite them by their arXiv
+identifiers: Eunoia (arXiv 2610.15404), Beaver (arXiv 2610.02522), ScaleRAN (arXiv 2610.23072),
+Weaver (arXiv 2609.35276); YinYangRAN and NVIDIA Aerial cuPHY by name.
