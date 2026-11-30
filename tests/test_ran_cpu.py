@@ -8,7 +8,7 @@ from slotguard import ran
 from slotguard.ran import PRESETS, build_ran, checksum, levels_for
 
 
-@pytest.mark.parametrize("preset", ["S", "M", "L"])
+@pytest.mark.parametrize("preset", ["XXS", "XS", "S", "M", "L"])
 def test_presets_build_and_run(preset):
     r = build_ran(preset, device="cpu", capture=False)
     p = r.pipeline
@@ -54,3 +54,21 @@ def test_no_sync_ops_in_slot_functions():
 def test_levels_for():
     assert levels_for("DDDDU", 10).tolist() == [1, 1, 1, 1, 0, 1, 1, 1, 1, 0]
     assert levels_for("U", 3).tolist() == [0, 0, 0]
+
+
+def test_presets_are_ordered_and_xxs_is_front_end_only():
+    from slotguard.config import RAN_PRESETS
+    assert tuple(PRESETS) == RAN_PRESETS == ("XXS", "XS", "S", "M", "L")
+    r = build_ran("XXS", device="cpu", capture=False)
+    p = r.pipeline
+    assert p.level_stages(0) == ("ofdm", "chest", "equalize")
+    assert p.level_stages(1) == ("ofdm", "chest")
+    assert r.out[0] is p.xeq and r.out[1] is p.H       # checksums look at what the level writes
+    r.run_eager(0)
+    assert r.checksum == pytest.approx(checksum(p.xeq), rel=1e-6) and r.checksum > 0
+    assert float(p.total.abs().sum()) == 0.0 and float(p.llr.abs().sum()) == 0.0
+    for name in ("XS", "S", "M", "L"):
+        q = build_ran(name, device="cpu", capture=False)
+        assert q.pipeline.level_stages(0) == ran.STAGES
+        assert q.pipeline.level_stages(1) == ran.STAGES[:3]
+        assert q.out[0] is q.pipeline.total and q.out[1] is q.pipeline.xeq

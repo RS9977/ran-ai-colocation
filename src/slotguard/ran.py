@@ -1,8 +1,13 @@
 """Synthetic RAN slot: the shape of single-user PUSCH reception, captured as CUDA graphs.
 
-Not a real physical layer: fixed shapes, random inputs, no real codeword. Level 0 (heavy) runs all
-five stages; level 1 (light) runs stages 1 to 3. All state is allocated at build time and only
-written in place, so every replay does the same work.
+Not a real physical layer: fixed shapes, random inputs, no real codeword. Level 0 (heavy) runs the
+first `n_stages` stages of the preset (all five except for preset XXS); level 1 (light) runs
+stages 1 to 3, or 1 to 2 for XXS. All state is allocated at build time and only written in place,
+so every replay does the same work.
+
+The GPU time of a slot is set mostly by its number of kernels, not by its tensor sizes (first
+measurement on the target laptop: preset M, about 570 us). Presets XS and XXS therefore reduce the
+kernel count: XS decodes with one iteration, XXS is the front end only (no demapper, no decoder).
 """
 
 from __future__ import annotations
@@ -13,10 +18,16 @@ from dataclasses import dataclass, field
 
 import torch
 
+from .config import RAN_PRESETS
 from .dispatcher import levels_for  # noqa: F401  (re-exported; no torch needed)
 
-PRESETS = {"S": dict(n_bits=32768, n_iter=2), "M": dict(n_bits=65536, n_iter=3),
-           "L": dict(n_bits=131072, n_iter=4)}
+# Smallest first. n_stages = number of leading STAGES in the heavy slot.
+PRESETS = {"XXS": dict(n_bits=32768, n_iter=1, n_stages=3),
+           "XS": dict(n_bits=32768, n_iter=1, n_stages=5),
+           "S": dict(n_bits=32768, n_iter=2, n_stages=5),
+           "M": dict(n_bits=65536, n_iter=3, n_stages=5),
+           "L": dict(n_bits=131072, n_iter=4, n_stages=5)}
+assert tuple(PRESETS) == RAN_PRESETS
 STAGES = ("ofdm", "chest", "equalize", "demap", "ldpc")
 N_ANT, N_SYM, N_FFT, N_SC = 4, 14, 4096, 3276
 DMRS = slice(2, 12, 9)              # symbols 2 and 11
@@ -36,6 +47,7 @@ class _Pipeline:
     def __init__(self, preset: str, device: str, seed: int) -> None:
         p = PRESETS[preset]
         self.n_bits, self.n_iter = p["n_bits"], p["n_iter"]
+        self.n_stages = p["n_stages"]
         g = torch.Generator().manual_seed(seed)
         cplx = torch.complex64
 
@@ -107,9 +119,12 @@ class _Pipeline:
         self.sub_tensors[name] = (a, b, c)
         self.fns[name] = lambda: torch.mm(a, b, out=c)
 
+    def level_stages(self, level: int) -> tuple:
+        n = self.n_stages if level == 0 else min(3, self.n_stages - 1)
+        return STAGES[:n]
+
     def level_fn(self, level: int):
-        names = STAGES if level == 0 else STAGES[:3]
-        fns = [self.fns[n] for n in names]
+        fns = [self.fns[n] for n in self.level_stages(level)]
 
         def run():
             for f in fns:
@@ -163,8 +178,26 @@ def _eager_time_us(fn, reps: int = 20) -> float:
     return (time.perf_counter_ns() - t) / reps / 1000.0
 
 
-def capture_stage(name: str, preset: str) -> tuple[bool, str]:
-    """For probe P3: try to capture one stage alone (inputs prepared by eager earlier stages)."""
+def graph_span_us(g, reps: int = 200) -> float:
+    """Median GPU time of one replay of graph `g` (CUDA events on the current stream)."""
+    # GPU-only: not exercised in CI
+    s = torch.cuda.current_stream()
+    e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    spans = []
+    for _ in range(reps):
+        e0.record(s)
+        g.replay()
+        e1.record(s)
+        s.synchronize()
+        spans.append(e0.elapsed_time(e1) * 1000.0)
+    spans.sort()
+    return float(spans[len(spans) // 2])
+
+
+def capture_stage(name: str, preset: str, spans: dict | None = None) -> tuple[bool, str]:
+    """For probe P3: try to capture one stage alone (inputs prepared by eager earlier stages).
+
+    With `spans` (a dict), the median GPU time of the captured stage is stored in spans[name]."""
     # GPU-only: not exercised in CI
     try:
         p = _Pipeline(preset, "cuda", 0)
@@ -179,13 +212,22 @@ def capture_stage(name: str, preset: str) -> tuple[bool, str]:
             fn()
         g.replay()
         _sync()
-        return True, f"stage {name}: captured and replayed"
     except Exception as e:
         return False, f"stage {name}: {type(e).__name__}: {e}"
+    msg = f"stage {name}: captured and replayed"
+    if spans is not None:
+        try:                # a failed timing must not be reported as a failed capture
+            spans[name] = graph_span_us(g)
+            msg += f"; GPU span p50 {spans[name]:.1f} us"
+        except Exception as e:
+            msg += f"; span not measured ({type(e).__name__}: {e})"
+    return True, msg
 
 
 def _outputs(p: _Pipeline):
-    return [p.total, p.xeq]
+    """Per level, the tensor written by the last stage of that level."""
+    by_stage = {"ofdm": p.Y, "chest": p.H, "equalize": p.xeq, "demap": p.llr, "ldpc": p.total}
+    return [by_stage[p.level_stages(lvl)[-1]] for lvl in (0, 1)]
 
 
 def _build_graphs(p: _Pipeline):
@@ -220,13 +262,14 @@ def build_ran(preset: str, *, device: str = "cuda", capture: bool = True, seed: 
         fns = [p.level_fn(0), p.level_fn(1)]
         fns[0]()
         return RanSlot(preset, device, [None, None], fns, _outputs(p), None,
-                       checksum(p.total), subs, p)
+                       checksum(_outputs(p)[0]), subs, p)
     # GPU-only below: not exercised in CI
     try:
         fns, graphs, ck = _build_graphs(p)
     except Exception as first:
-        report = [capture_stage(n, preset) for n in STAGES if n not in subs]
-        failing = [n for (ok, _), n in zip(report, [s for s in STAGES if s not in subs]) if not ok]
+        used = [n for n in p.level_stages(0) if n not in subs]
+        report = [capture_stage(n, preset) for n in used]
+        failing = [n for (ok, _), n in zip(report, used) if not ok]
         if not failing:
             raise RuntimeError(f"whole-slot capture failed ({first}) but every stage captures "
                                f"alone: {[m for _, m in report]}") from None

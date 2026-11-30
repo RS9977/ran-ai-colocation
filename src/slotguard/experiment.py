@@ -44,6 +44,19 @@ class EnvProbe:
         return {}
 
 
+def child_env() -> dict:
+    """Environment for child Python processes that import torch.
+
+    With an MKL build of NumPy (Anaconda), mkl-service exports MKL_THREADING_LAYER=INTEL into
+    os.environ when NumPy is imported. A child that then imports torch first (which loads
+    libgomp) and NumPy second aborts with "MKL_THREADING_LAYER=INTEL is incompatible with
+    libgomp.so.1". The GNU layer works with libgomp; any other explicit choice is kept."""
+    env = dict(os.environ)
+    if env.get("MKL_THREADING_LAYER", "INTEL").upper() == "INTEL":
+        env["MKL_THREADING_LAYER"] = "GNU"
+    return env
+
+
 def _run_quiet(cmd, timeout):
     try:
         # errors="replace": Windows-side tools may print non-UTF-8 bytes (process paths)
@@ -627,7 +640,8 @@ def start_xproc(cfg, cfg_path, device="cuda"):
         cmd += ["--device", device]
     if cfg_path:
         cmd += ["--config", cfg_path]
-    child = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    child = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=child_env())
     deadline = time.monotonic() + 60.0
     import selectors
     sel = selectors.DefaultSelector()

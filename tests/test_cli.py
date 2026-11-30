@@ -14,10 +14,19 @@ from slotguard.cli import build_parser, main
      "--soak-min", "1", "--soak-bmax", "--calib", "c.json", "--out", "r", "--dry-run"],
     ["analyze", "a", "b", "--out", "d"], ["plot", "a", "--out", "d"], ["sim", "--out", "r"],
     ["--debug", "calibrate", "--backend", "sim"],
+    ["calibrate", "--backend", "sim", "--debug"], ["probe", "--debug", "--dry-run"],
 ])
 def test_parses(argv):
     a = build_parser().parse_args(argv)
     assert callable(a.func)
+
+
+@pytest.mark.parametrize("argv,debug", [
+    (["--debug", "probe"], True), (["probe", "--debug"], True), (["probe"], False),
+    (["--debug", "sim", "--out", "r"], True), (["sim", "--out", "r", "--debug"], True),
+])
+def test_debug_before_or_after_the_command(argv, debug):
+    assert build_parser().parse_args(argv).debug is debug
 
 
 def test_run_requires_tenant(capsys):

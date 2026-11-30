@@ -19,6 +19,11 @@ class ConfigError(SlotguardError, ValueError):
     exit_code = 4
 
 
+# RAN slot presets, smallest first (the order `calibrate` scans them in). Defined here, not in
+# ran.py, so that modules that must not import torch can use the names.
+RAN_PRESETS = ("XXS", "XS", "S", "M", "L")
+
+
 @dataclass
 class TimingCfg:
     period_us: float = 500
@@ -47,6 +52,7 @@ class CalibCfg:
     ran_slots: int = 100000
     chunk_reps: int = 2000
     rehearsal_s: float = 30
+    preset_load: float = 0.5
 
 
 @dataclass
@@ -147,6 +153,7 @@ class ExperimentsCfg:
 @dataclass
 class AnalysisCfg:
     episode_gap_slots: int = 16
+    xg_spread_us: float = 50
 
 
 @dataclass
@@ -243,8 +250,9 @@ def validate(cfg: Config) -> None:
     pat = cfg.experiments.variable_load_pattern
     if not isinstance(pat, str) or not re.fullmatch(r"[UD]+", pat):
         raise ConfigError(f"experiments.variable_load_pattern must match ^[UD]+$, got {pat!r}")
-    if cfg.ran.preset not in ("auto", "S", "M", "L"):
-        raise ConfigError(f"ran.preset must be one of auto|S|M|L, got {cfg.ran.preset!r}")
+    if cfg.ran.preset not in ("auto",) + RAN_PRESETS:
+        raise ConfigError(f"ran.preset must be one of auto|{'|'.join(RAN_PRESETS)}, "
+                          f"got {cfg.ran.preset!r}")
     if not isinstance(cfg.ran.priority, int) or not -3 <= cfg.ran.priority <= 0:
         raise ConfigError(f"ran.priority must be an int in -3..0, got {cfg.ran.priority!r}")
     c = cfg.calib
@@ -256,6 +264,10 @@ def validate(cfg: Config) -> None:
         v = getattr(c, name)
         if not _num(v) or v <= 0:
             raise ConfigError(f"calib.{name} must be positive, got {v!r}")
+    # C_hat = (1 + rho) * C_1 at least, so a load above 1 / (1 + rho) cannot satisfy A4.
+    if not _num(c.preset_load) or not 0 < c.preset_load <= 1.0 / (1.0 + c.rho) + 1e-9:
+        raise ConfigError(f"calib.preset_load must be in (0, 1 / (1 + rho)] = (0, "
+                          f"{1.0 / (1.0 + c.rho):.3f}], got {c.preset_load!r}")
     for tn in TENANT_NAMES:
         _check_rungs(getattr(cfg.tenants, tn).rungs, f"tenants.{tn}.rungs")
     m = cfg.modes
@@ -298,6 +310,10 @@ def validate(cfg: Config) -> None:
                           "only the probe exists ('slotguard probe --greenctx'). Set it to false.")
     if not isinstance(cfg.analysis.episode_gap_slots, int) or cfg.analysis.episode_gap_slots < 1:
         raise ConfigError("analysis.episode_gap_slots must be a positive int")
+    v = cfg.analysis.xg_spread_us
+    if not _num(v) or v <= 0:
+        raise ConfigError(f"analysis.xg_spread_us must be a positive number (.inf turns the "
+                          f"check off), got {v!r}")
     for name in ("cap_gib", "min_free_gib"):
         v = getattr(cfg.memory, name)
         if not _num(v) or v <= 0:

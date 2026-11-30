@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 import torch
 
-from .calibrate import ENV_CHECKLIST
+from .calibrate import ENV_CHECKLIST, RELAXED, alone_stats, qualifies, select_preset
 from .config import load_config
 
 SKIP_NO_CUDA = "SKIP (no CUDA device)"
@@ -112,14 +112,21 @@ def p2_loop_cost(cuda: bool) -> CheckResult:
 
 def p3_capture(ran_cache: dict) -> CheckResult:
     # GPU-only: not exercised in CI
-    from .ran import STAGES, build_ran, capture_stage
-    per = {n: capture_stage(n, "M") for n in STAGES}
+    from .ran import PRESETS, STAGES, build_ran, capture_stage, graph_span_us
+    stage_us: dict = {}
+    per = {n: capture_stage(n, "M", stage_us) for n in STAGES}
     bad = [n for n, (ok, _) in per.items() if not ok]
+    slots: dict = {}
+    name = "M"
     try:
-        ran = build_ran("M", substitute=bad)
-        ran_cache["ran"] = ran          # P5, P6 and P7 reuse this slot: one build, one graph pool
+        for name in PRESETS:            # smallest first; P7 scans them in this order
+            slots[name] = build_ran(name, substitute=bad)
+        ran = slots["M"]
+        ran_cache["ran"] = ran          # P5 and P6 reuse the M slot, P7 all of them
+        ran_cache["slots"] = slots
     except Exception as e:
-        return CheckResult("FAIL", f"whole slot does not capture: {type(e).__name__}: {e}",
+        return CheckResult("FAIL", f"whole slot (preset {name}) does not capture: "
+                           f"{type(e).__name__}: {e}",
                            "STOP: eager launch cannot meet the period",
                            {"stages": {n: m for n, (_, m) in per.items()}})
     s = torch.cuda.Stream()
@@ -139,13 +146,24 @@ def p3_capture(ran_cache: dict) -> CheckResult:
             s.synchronize()
             spans.append(e0.elapsed_time(e1) * 1000)
         s.synchronize()
+    # GPU time of every preset, heavy and light level (the slot time is set by the kernel count)
+    preset_us: dict = {}
+    try:                # a failed timing must not turn a successful capture into a STOP
+        for p, r in slots.items():
+            preset_us[p] = [graph_span_us(r.graphs[0]), graph_span_us(r.graphs[1])]
+    except Exception as e:
+        print(f"note: per-preset GPU spans not measured ({type(e).__name__}: {e})")
     torch.cuda.set_stream(torch.cuda.default_stream())
     c50, c999 = _pcts(cost)
     data = {"stages": {n: m for n, (_, m) in per.items()}, "substituted": bad,
             "replay_cpu_us": [c50, c999], "span_us_p50": float(np.median(spans)),
-            "checksum": ran.checksum}
-    summ = (f"slot captures (checksum matches eager, rtol 1e-4); replay CPU p50 {c50:.1f} us, "
-            f"p99.9 {c999:.1f} us; GPU span p50 {data['span_us_p50']:.1f} us")
+            "checksum": ran.checksum, "stage_span_us": stage_us, "preset_span_us": preset_us}
+    summ = (f"slot captures (checksum matches eager, rtol 1e-4); preset M: replay CPU p50 "
+            f"{c50:.1f} us, p99.9 {c999:.1f} us, GPU span p50 {data['span_us_p50']:.1f} us; "
+            f"GPU span p50 heavy/light us by preset: "
+            + ", ".join(f"{p} {a:.0f}/{b:.0f}" for p, (a, b) in preset_us.items())
+            + "; preset M by stage us: "
+            + ", ".join(f"{n} {v:.0f}" for n, v in stage_us.items()))
     act = "; ".join(f"stage {n} will be substituted by an equal-cost matmul" for n in bad)
     return CheckResult("WARN" if bad else "PASS", summ, act, data)
 
@@ -210,8 +228,11 @@ def p5_flush(ran_graph) -> CheckResult:
     s = torch.cuda.Stream()
     torch.cuda.set_stream(s)
     res = {}
+    # `lat` runs from before the launch call to the first sight of the start event, so it
+    # contains the CPU time of the launch call itself. `after` is the part that remains once the
+    # call has returned; only that part is in X (and in X - G).
     for flush in (False, True):
-        lat = []
+        lat, after = [], []
         for _ in range(2000):
             ev = torch.cuda.Event(enable_timing=True)
             t = time.perf_counter_ns()
@@ -219,16 +240,24 @@ def p5_flush(ran_graph) -> CheckResult:
             ran_graph.replay()
             if flush:
                 s.query()
+            t1 = time.perf_counter_ns()
             while not ev.query():
                 pass
-            lat.append((time.perf_counter_ns() - t) / 1000)
+            t2 = time.perf_counter_ns()
+            lat.append((t2 - t) / 1000)
+            after.append((t2 - t1) / 1000)
             s.synchronize()
-        res["with_query" if flush else "without_query"] = [float(np.median(lat)),
-                                                           float(np.percentile(lat, 99.9))]
+        key = "with_query" if flush else "without_query"
+        res[key] = [float(np.median(lat)), float(np.percentile(lat, 99.9))]
+        res[key + "_after_return"] = [float(np.median(after)), float(np.percentile(after, 99)),
+                                      float(np.percentile(after, 99.9))]
     torch.cuda.set_stream(torch.cuda.default_stream())
     d = res["without_query"][0] - res["with_query"][0]
+    a = res["with_query_after_return"]
     return CheckResult("PASS", f"launch-to-start p50 without flush {res['without_query'][0]:.1f} "
-                       f"us, with flush {res['with_query'][0]:.1f} us (difference {d:.1f} us); "
+                       f"us, with flush {res['with_query'][0]:.1f} us (difference {d:.1f} us), "
+                       f"launch call included; start event seen p50 {a[0]:.1f} us, p99 "
+                       f"{a[1]:.1f} us, p99.9 {a[2]:.1f} us after the call returned; "
                        f"flush stays on", "", res)
 
 
@@ -273,29 +302,82 @@ def p6_overlap(ran_graph) -> CheckResult:
     return CheckResult("PASS", summ, "early evidence only; see claims A and B", out)
 
 
-def p7_pacing(cfg, ran) -> CheckResult:
+def p7_pacing(cfg, slots: dict) -> CheckResult:
+    """RAN alone, paced by the dispatcher, with the preset rule of `slotguard calibrate`
+    (C_1 + J_1 <= calib.preset_load * T, presets smallest first, relaxed timing if none
+    qualifies). A quick prediction from 4000 slots per preset; calibration decides."""
     # GPU-only: not exercised in CI
-    from .backend_torch import TorchBackend
+    from .analysis import xg_values
+    from .backend_torch import TorchBackend, make_streams
     from .clock import PerfClock
     from .dispatcher import run_block
     from .experiment import timed_region
     from .policy import NoAI
-    be = TorchBackend(ran, None, ran_priority=0, ai_priority=0)
-    be.warm_up()
-    with timed_region(cfg):
-        log = run_block(be, PerfClock(), NoAI(), n_slots=4000, period_ns=500_000)
-    J = (log.s_submit_done_ns - log.s_release_ns) / 1000
-    R = np.where(log.s_done_ns >= 0, (log.s_done_ns - log.s_release_ns) / 1000, np.inf)
-    j999, jmax = float(np.percentile(J, 99.9)), float(J.max())
-    misses = int((R > 1500).sum())
-    ok = j999 <= 100 and log.n_stalls <= 5
-    return CheckResult("PASS" if ok else "FAIL",
-                       f"4000 slots at T = 500 us: jitter p99.9 {j999:.1f} us, max {jmax:.1f} us, "
-                       f"stalls {log.n_stalls}, misses at 1.5 ms {misses}",
-                       "" if ok else "set period_us 1000 / deadline_us 3000 / tight_deadline_us "
-                       "1000 and rerun", {"jitter_p999_us": j999, "jitter_max_us": jmax,
-                                          "stalls": log.n_stalls, "misses": misses,
-                                          "loop_hist": log.loop_hist.tolist()})
+    t = cfg.timing
+    load, k_out = cfg.calib.preset_load, cfg.calib.k_out
+    timings = [(float(t.period_us), float(t.deadline_us))]
+    if t.period_us < RELAXED["period_us"]:
+        timings.append((RELAXED["period_us"], RELAXED["deadline_us"]))
+    streams = make_streams(0, 0)        # one pair for all blocks (the stream pool is finite)
+    warm, n = 400, 4000
+    scans, parts = [], []
+    choice = sel = None
+    for T, D in timings:
+        measured: dict = {}
+        for p, ran in slots.items():
+            be = TorchBackend(ran, None, ran_priority=0, ai_priority=0,
+                              max_backlog=t.max_backlog, streams=streams)
+            be.warm_up()
+            with timed_region(cfg):
+                log = run_block(be, PerfClock(), NoAI(), n_slots=warm + n,
+                                period_ns=int(round(T * 1000)), warmup_slots=warm,
+                                max_backlog=t.max_backlog, stall_ns=int(t.stall_us * 1000))
+            m = alone_stats(log, k_out)
+            ms = log.s_warmup == 0
+            fin = log.s_done_ns >= 0
+            R = np.where(fin, (log.s_done_ns - log.s_release_ns) / 1000.0, np.inf)
+            X = np.where(fin, (log.s_done_ns - log.s_submit_done_ns) / 1000.0, np.inf)
+            J = ((log.s_submit_done_ns - log.s_release_ns) / 1000.0)[ms & (log.s_dropped == 0)]
+            xg = xg_values(log.s_done_ns, log.s_submit_start_ns, X,
+                           log.s_gpu_span_us.astype(np.float64), ms)
+            m.update(misses=int((R[ms] > D).sum()), n_slots=int(ms.sum()),
+                     resp_p50_us=float(np.median(R[ms])), stalls=int(log.n_stalls),
+                     jitter_us=[float(np.percentile(J, q)) for q in (50, 99.9)] if J.size else [],
+                     xg_us=[float(np.percentile(xg, q)) for q in (50, 99)] if xg.size else [],
+                     loop_hist=log.loop_hist.tolist(), qualifies=qualifies(m, T, load))
+            measured[p] = m
+            parts.append(f"T = {T:.0f} us preset {p}: C_1 {m['c1_us']:.1f} + J_1 "
+                         f"{m['j1_us']:.1f} us against {load * T:.0f} us "
+                         f"({'qualifies' if m['qualifies'] else 'does not qualify'}), R p50 "
+                         f"{m['resp_p50_us']:.1f} us, misses at D = {D:.0f} us "
+                         f"{m['misses']}/{m['n_slots']}, dropped {m['n_dropped']}, jitter "
+                         f"p50/p99.9 {'/'.join(f'{v:.1f}' for v in m['jitter_us'])} us, X - G "
+                         f"p50/p99 {'/'.join(f'{v:.1f}' for v in m['xg_us'])} us, stalls "
+                         f"{m['stalls']}")
+            if not m["qualifies"]:
+                break
+        choice = select_preset(measured, T, load)
+        scans.append({"period_us": T, "deadline_us": D, "presets": measured, "choice": choice})
+        if choice:
+            sel = measured[choice]
+            break
+    relaxed = bool(choice) and len(scans) > 1
+    data = {"scans": scans, "preset": choice, "relaxed": relaxed, "preset_load": load,
+            "period_us": scans[-1]["period_us"] if choice else None}
+    summ = "; ".join(parts)
+    if not choice:
+        return CheckResult("FAIL", summ + "; no preset qualifies",
+                           "calibration would be infeasible: go through the environment "
+                           "checklist and send these lines", data)
+    summ += f"; predicted choice: preset {choice} at T = {data['period_us']:.0f} us"
+    act = []
+    if relaxed:
+        act.append(f"nothing to set: `slotguard calibrate` applies the same rule and relaxes "
+                   f"the timing to T = {data['period_us']:.0f} us by itself")
+    if sel["misses"]:
+        act.append(f"the chosen preset alone misses {sel['misses']} deadlines: check the "
+                   f"environment checklist")
+    return CheckResult("WARN" if act else "PASS", summ, "; ".join(act), data)
 
 
 def p8_clients(cfg) -> CheckResult:
@@ -314,8 +396,9 @@ def p8_clients(cfg) -> CheckResult:
 
 def p9_greenctx() -> CheckResult:
     try:
+        from .experiment import child_env
         p = subprocess.run([sys.executable, "-m", "slotguard.greenctx"], capture_output=True,
-                           text=True, timeout=120)
+                           text=True, timeout=120, env=child_env())
     except subprocess.TimeoutExpired:
         return CheckResult("FAIL", "green-context probe timed out",
                            "green contexts not evaluated on this stack")
@@ -352,6 +435,12 @@ def run_probe(out: str, greenctx: bool, dry_run: bool) -> int:
             ran_cache["ran"] = build_ran("M")
         return ran_cache["ran"]
 
+    def get_slots():
+        if "slots" not in ran_cache:    # only when P3 failed, as above
+            from .ran import PRESETS, build_ran
+            ran_cache["slots"] = {p: build_ran(p) for p in PRESETS}
+        return ran_cache["slots"]
+
     def get_graph():
         return get_ran().graphs[0]
 
@@ -362,7 +451,7 @@ def run_probe(out: str, greenctx: bool, dry_run: bool) -> int:
         ("P4", p4_placement if cuda else None),
         ("P5", (lambda: p5_flush(get_graph())) if cuda else None),
         ("P6", (lambda: p6_overlap(get_graph())) if cuda else None),
-        ("P7", (lambda: p7_pacing(cfg, get_ran())) if cuda else None),
+        ("P7", (lambda: p7_pacing(cfg, get_slots())) if cuda else None),
         ("P8", lambda: p8_clients(cfg)),
         ("P9", p9_greenctx if (greenctx and cuda) else None),
     ]
@@ -386,7 +475,8 @@ def run_probe(out: str, greenctx: bool, dry_run: bool) -> int:
             "checks": {n: asdict(r) for n, r in results.items()},
             "decisions": {"flush": True,
                           "relax_timing": results["P2"].status == "FAIL"
-                          or results["P7"].status == "FAIL",
+                          or results["P7"].status == "FAIL"
+                          or bool(results["P7"].data.get("relaxed")),
                           "substitute_stages": p3.get("substituted", []),
                           "prio_levels": results["P1"].data.get("prio_obtained", [-3, 0]),
                           "greenctx": results["P9"].status if greenctx else "not evaluated"}}

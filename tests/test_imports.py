@@ -2,6 +2,8 @@ import os
 import subprocess
 import sys
 
+from slotguard.experiment import child_env
+
 LEFT = ["config", "clock", "policy", "dispatcher", "backend_sim", "analysis", "plots", "calibrate",
         "experiment", "cli"]
 RIGHT = ["backend_torch", "ran", "tenants", "probe", "xproc", "greenctx"]
@@ -20,7 +22,7 @@ NO_TORCH = (
 
 def _py(code, tmp_path):
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                          cwd=str(tmp_path), timeout=300)
+                          cwd=str(tmp_path), timeout=300, env=child_env())
 
 
 def test_left_column_without_torch(tmp_path):

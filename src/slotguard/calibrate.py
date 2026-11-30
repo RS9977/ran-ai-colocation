@@ -12,6 +12,7 @@ import time
 import numpy as np
 
 from .analysis import percentile_censored
+from .config import RAN_PRESETS
 from .dispatcher import levels_for, run_block
 from .errors import CalibrationInfeasible
 from .policy import FreeRun, Gated, NoAI
@@ -59,6 +60,12 @@ def measure_alone(session, n_slots, levels=None) -> dict:
     lv = levels if levels is not None else levels_for("U", kw["n_slots"])
     with session.region():
         log = run_block(session.backend_for(False), session.clock, NoAI(), levels=lv, **kw)
+    return alone_stats(log, k_out)
+
+
+def alone_stats(log, k_out: float) -> dict:
+    """Stage-1 numbers of one RAN-alone block. Pure; also used by probe P7. `n_dropped` > 0
+    (backlog cap reached) means the slot does not fit the period at all."""
     ms = (log.s_warmup == 0) & (log.s_dropped == 0)
     st = log.s_cpu_stall == 1
     fin = log.s_done_ns >= 0
@@ -68,11 +75,12 @@ def measure_alone(session, n_slots, levels=None) -> dict:
     c1, eps_c, _ = robust_max(X[use], k_out)
     j1, eps_j, _ = robust_max(J[use], k_out)
     xs = X[use]
+    n_drop = int(((log.s_warmup == 0) & (log.s_dropped == 1)).sum())
     return {"c1_us": c1, "j1_us": j1, "p50_us": percentile_censored(xs, 50),
             "p999_us": percentile_censored(xs, 99.9),
             "max_us": float(xs.max()) if xs.size else None,
             "eps_c": eps_c, "eps_j": eps_j, "n_stall_excluded": int((ms & st).sum()),
-            "n": int(use.sum()), "completed": log.completed}
+            "n": int(use.sum()), "n_dropped": n_drop, "completed": log.completed}
 
 
 def measure_rung(session, rung_idx, reps) -> dict:
@@ -139,17 +147,33 @@ def rehearse(session, c1_us, w1_us, l1_us, seconds, *, j1_us) -> dict:
             "n_chunks": int(log.c_issue_ns.size), "misses": int((~fin[ms]).sum())}
 
 
-def select_preset(measured: dict, period_us: float) -> str | None:
-    """Largest preset with C_1 + J_1 <= 0.5 * T. Sets `qualifies` on each entry."""
+def qualifies(m: dict, period_us: float, load: float = 0.5) -> bool:
+    return bool(m["c1_us"] + m["j1_us"] <= load * period_us)
+
+
+def select_preset(measured: dict, period_us: float, load: float = 0.5) -> str | None:
+    """Largest preset with C_1 + J_1 <= load * T. Sets `qualifies` on each entry."""
     choice = None
-    for p in ("S", "M", "L"):
+    for p in RAN_PRESETS:
         if p not in measured:
             continue
         m = measured[p]
-        m["qualifies"] = bool(m["c1_us"] + m["j1_us"] <= 0.5 * period_us)
+        m["qualifies"] = qualifies(m, period_us, load)
         if m["qualifies"]:
             choice = p
     return choice
+
+
+def scan_presets(presets, measure, period_us: float, load: float) -> tuple[str | None, dict]:
+    """Measure presets smallest first and stop after the first one that does not qualify (a
+    larger preset is a superset of the work of a smaller one). `measure(p)` returns the
+    alone_stats dictionary of preset p. Returns (choice, measured)."""
+    measured: dict = {}
+    for p in [q for q in RAN_PRESETS if q in presets]:
+        measured[p] = measure(p)
+        if not qualifies(measured[p], period_us, load):
+            break
+    return select_preset(measured, period_us, load), measured
 
 
 def assemble(cfg, timing, alone, rungs, rehearsal) -> dict:
@@ -190,6 +214,7 @@ def assemble(cfg, timing, alone, rungs, rehearsal) -> dict:
         "eps_w": list(rungs["eps_w"]), "beta_max_us": max(0.0, D - c_hat - j_hat),
         "gap_us": gap, "static_rung": static, "feasibility": "",
         "rho": rho, "k_out": cfg.calib.k_out if math.isfinite(cfg.calib.k_out) else "inf",
+        "preset_load": cfg.calib.preset_load,
         "guard_us": guard, "cpu_guard_us": cfg.modes.slotguard.cpu_guard_us,
         "checks": {"a4_c_hat_le_period": bool(c_hat <= T),
                    "eps_c_ok": bool(max(alone["eps_c"], rehearsal["eps_c"]) <= 1e-3)},
@@ -225,13 +250,22 @@ def make_gated(calib: dict, cfg, *, beta_us, static=False, adapt=False, select="
                  backoff_max=auto.backoff_max)
 
 
-def _infeasible_message(measured: dict, timing: dict) -> str:
-    lines = [f"calibration infeasible: no RAN preset has C_1 + J_1 <= 0.5 * T even at "
+def preset_line(p: str, m: dict) -> str:
+    drop = f", {m['n_dropped']} slots dropped (does not fit the period)" if m.get(
+        "n_dropped") else ""
+    return (f"  preset {p}: C_1 = {m['c1_us']:.1f} us, J_1 = {m['j1_us']:.1f} us, "
+            f"p50 = {m['p50_us']:.1f} us, eps_C = {m['eps_c']:.2e}{drop}")
+
+
+def _infeasible_message(measured: dict, timing: dict, load: float = 0.5) -> str:
+    lines = [f"calibration infeasible: no RAN preset has C_1 + J_1 <= {load:g} * T even at "
              f"T = {timing['period_us']:.0f} us"
              + (" (relaxed timing)." if timing.get("relaxed") else ".")]
     for p, m in measured.items():
-        lines.append(f"  preset {p}: C_1 = {m['c1_us']:.1f} us, J_1 = {m['j1_us']:.1f} us, "
-                     f"p50 = {m['p50_us']:.1f} us, eps_C = {m['eps_c']:.2e}")
+        lines.append(preset_line(p, m))
+    lines.append("(presets are scanned smallest first; the scan stops at the first one that does "
+                 "not qualify. calib.preset_load sets the fraction; assumption A4 needs "
+                 "(1 + rho) * C_1 <= T.)")
     lines.append(f"Environment checklist: {ENV_CHECKLIST}.")
     return "\n".join(lines)
 
@@ -241,29 +275,31 @@ def calibrate(session, *, short: bool) -> dict:
     c = cfg.calib
     ran_slots, chunk_reps, rehearsal_s = (20000, 500, 10) if short else (
         c.ran_slots, c.chunk_reps, c.rehearsal_s)
-    presets = ["S", "M", "L"] if cfg.ran.preset == "auto" else [cfg.ran.preset]
+    presets = list(RAN_PRESETS) if cfg.ran.preset == "auto" else [cfg.ran.preset]
     choice = None
     measured: dict = {}
+
+    def measure(p):
+        session.use_preset(p)
+        m = measure_alone(session, ran_slots)
+        m.update(session.preset_info())
+        print(preset_line(p, m))
+        return m
+
     for relaxed in (False, True):
         if relaxed:
             if session.timing["period_us"] >= RELAXED["period_us"]:
                 break                      # already at or beyond the relaxed timing: infeasible
-            print(f"no preset qualifies at T = {session.timing['period_us']:.0f} us; relaxing "
+            print(f"no preset qualifies at T = {session.timing['period_us']:.0f} us "
+                  f"(C_1 + J_1 <= {c.preset_load:g} * T); relaxing "
                   f"timing to T = 1000 us, D = 3000 us, D' = 1000 us (stated in every output)")
             session.set_timing(dict(RELAXED, relaxed=True))
-        measured = {}
-        for p in presets:
-            session.use_preset(p)
-            m = measure_alone(session, ran_slots)
-            m.update(session.preset_info())
-            measured[p] = m
-            print(f"  preset {p}: C_1 = {m['c1_us']:.1f} us, J_1 = {m['j1_us']:.1f} us, "
-                  f"p50 = {m['p50_us']:.1f} us, eps_C = {m['eps_c']:.2e}")
-        choice = select_preset(measured, session.timing["period_us"])
+        choice, measured = scan_presets(presets, measure, session.timing["period_us"],
+                                        c.preset_load)
         if choice:
             break
     if choice is None:
-        raise CalibrationInfeasible(_infeasible_message(measured, session.timing))
+        raise CalibrationInfeasible(_infeasible_message(measured, session.timing, c.preset_load))
     if session.preset != choice:
         session.use_preset(choice)
     sel = measured[choice]

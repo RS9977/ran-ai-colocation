@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from slotguard.backend_sim import PRESET_SCALE
-from slotguard.calibrate import calibrate, select_preset
+from slotguard.calibrate import calibrate, scan_presets, select_preset
 from slotguard.dispatcher import run_block
 from slotguard.errors import CalibrationInfeasible
 from slotguard.experiment import make_session, sim_config
@@ -48,9 +48,20 @@ def test_preset_selected_and_bound_covers_alone(sim_calib):
     assert c["rehearsed"][0] and not c["rehearsed"][-1]
 
 
-def test_relaxation_triggers(cfg):
-    def slow(spec, preset):
+def test_smaller_preset_avoids_relaxation(cfg):
+    def slow(spec, preset):                  # S, M, L too slow for T = 500 us; XXS and XS fit
         sc = PRESET_SCALE[preset]
+        spec.ran_service_us[0] = (380 * sc, 400 * sc)
+        return spec
+    s = make_session(sim_config(cfg), "matmul", "sim", sim_spec_fn=slow)
+    calib = calibrate(s, short=True)
+    assert calib["timing"]["relaxed"] is False and calib["timing"]["period_us"] == 500
+    assert calib["ran"]["preset"] == "XS" and list(calib["ran"]["presets"]) == ["XXS", "XS", "S"]
+
+
+def test_relaxation_triggers(cfg):
+    def slow(spec, preset):                  # even the smallest preset is too slow for 500 us
+        sc = max(PRESET_SCALE[preset], 0.7)
         spec.ran_service_us[0] = (380 * sc, 400 * sc)
         return spec
     c = sim_config(cfg)
@@ -59,6 +70,10 @@ def test_relaxation_triggers(cfg):
     assert calib["timing"]["relaxed"] is True
     assert calib["timing"]["period_us"] == 1000 and calib["timing"]["deadline_us"] == 3000
     assert calib["ran"]["preset"] in ("S", "M")
+    # the scan runs smallest first and stops at the first preset that does not qualify
+    ps = calib["ran"]["presets"]
+    assert list(ps)[0] == "XXS"
+    assert [p for p, m in ps.items() if not m["qualifies"]] in ([], [list(ps)[-1]])
 
 
 def test_infeasible_raises(cfg):
@@ -68,7 +83,9 @@ def test_infeasible_raises(cfg):
     s = make_session(sim_config(cfg), "matmul", "sim", sim_spec_fn=hopeless)
     with pytest.raises(CalibrationInfeasible) as e:
         calibrate(s, short=False)
-    assert "preset S" in str(e.value) and "checklist" in str(e.value)
+    msg = str(e.value)
+    assert "preset XXS" in msg and "preset XS" not in msg       # scan stopped at the smallest
+    assert "0.5 * T" in msg and "checklist" in msg
 
 
 def test_select_preset_pure():
@@ -78,3 +95,30 @@ def test_select_preset_pure():
     assert m["L"]["qualifies"] is False and m["S"]["qualifies"] is True
     assert select_preset({"S": {"c1_us": 400, "j1_us": 20}}, 500) is None
     assert np.isfinite(m["S"]["c1_us"])
+
+
+def test_scan_presets_smallest_first_and_early_stop():
+    cost = {"XXS": 100, "XS": 200, "S": 300, "M": 500, "L": 900}
+    seen = []
+
+    def measure(p):
+        seen.append(p)
+        return {"c1_us": cost[p], "j1_us": 20}
+    choice, m = scan_presets(list(cost), measure, 1000, 0.5)
+    assert choice == "S" and seen == ["XXS", "XS", "S", "M"]       # L never measured
+    assert m["M"]["qualifies"] is False
+    seen.clear()
+    choice, m = scan_presets(list(cost), measure, 500, 0.5)
+    assert choice == "XS" and seen == ["XXS", "XS", "S"]
+    seen.clear()
+    assert scan_presets(list(cost), measure, 200, 0.5)[0] is None and seen == ["XXS"]
+    seen.clear()
+    assert scan_presets(list(cost), measure, 500, 0.8)[0] == "S"   # calib.preset_load
+    assert scan_presets(["M"], measure, 2000, 0.5)[0] == "M"       # a fixed ran.preset
+
+
+def test_preset_load_is_used_and_recorded(cfg):
+    c = sim_config(cfg)
+    c.calib.preset_load = 0.8
+    calib = calibrate(make_session(c, "matmul", "sim"), short=True)
+    assert calib["preset_load"] == 0.8 and calib["ran"]["preset"] == "L"

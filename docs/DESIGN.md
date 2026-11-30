@@ -236,10 +236,22 @@ Details:
 - `build_ran(preset)` returns a `RanSlot` with `.graphs[level]` (level 0 = heavy, 1 = light),
   `.n_kernels`, `.checksum`.
 - **Calibration knob.** Presets `S`, `M`, `L` scale `n_bits` (32 768 / 65 536 / 131 072) and `n_iter`
-  (2 / 3 / 4). `slotguard calibrate` measures all three alone and selects the largest preset with
-  `C_hat + J_hat <= 0.5 * T`. The selected preset and its measured numbers are stored in `calib.json`.
-  If even `S` does not qualify, the timing is relaxed to `T = 1 ms`, `D = 3 ms` (same ratios) and every
-  output says so.
+  (2 / 3 / 4). Two smaller presets cut the *kernel count*, which is what sets the slot time on the
+  target machine (see the note below): `XS` is preset `S` with one decoder iteration; `XXS` is the
+  front end only (stages 1 to 3: no demapper, no decoder; its light level is stages 1 to 2).
+  `slotguard calibrate` measures the presets alone, smallest first, stops at the first one that does
+  not qualify, and selects the largest preset with `C_1 + J_1 <= preset_load * T` (`calib.preset_load`,
+  default 0.5: half of the period stays free for AI work; the guarantee itself needs only A4,
+  `C_hat <= T`, which is why the key may be raised up to `1 / (1 + rho)`). The selected preset and
+  the measured numbers are stored in `calib.json`. If even `XXS` does not qualify, the timing is
+  relaxed to `T = 1 ms`, `D = 3 ms` (same ratios) and every output says so. Probe P7 applies the same
+  rule to short blocks and prints the predicted choice.
+- **First measurement on the target laptop (preset `M`).** GPU span 573 us p50, not 150 us: the slot
+  issues several times more kernels than the table estimates, and under WSL2 a kernel inside a CUDA
+  graph costs several microseconds whatever its size. With `T = 500 us` that is a utilisation above 1:
+  the RAN alone fell behind by about 70 us per slot, reached the backlog cap after about a dozen slots
+  and missed 99.7 % of its deadlines. Presets `XS` and `XXS` and the per-preset and per-stage spans
+  printed by probe P3 are the response.
 - **Fallback.** If a stage cannot be captured (verified per stage by `slotguard probe`), the stage is
   replaced by an equal-cost matmul stage and the substitution is recorded in `meta.json`. If graph capture
   does not work at all, the project stops: eager launch at 19 us per kernel cannot meet a 0.5 ms period.
@@ -354,8 +366,14 @@ Properties to state in the write-up:
 - `G_k` excludes the launch latency and any time the start event waited behind a previous slot on the RAN
   stream, so `G_k <= X_k` is expected. It does *not* exclude waiting behind AI work on the other stream.
   `X_k - G_k` is therefore a validity check of the CPU-side measurement only for slots launched onto an
-  empty RAN stream, and it is evaluated on the RAN-alone blocks only. A large or drifting difference
-  there invalidates the session.
+  empty RAN stream, and it is evaluated on the RAN-alone blocks only. Its *level* is the platform's
+  launch latency (tens of microseconds under WSL2). A constant level is harmless: it is part of every
+  measured `X_k`, so it is inside `C_1` and `C_hat`, and `R_k` stays conservative. It is reported and
+  not judged. A difference that *varies* invalidates the session: within a block (p99 minus p50) or
+  between the `alone` blocks (drift of the p50), by more than `analysis.xg_spread_us`. The default
+  of 50 us is the size of the margin `rho * C_1` for the smallest slot of interest (`C_1` = 200 us,
+  `rho` = 0.25): a CPU-side disagreement that varies by more than the margin added to the bound would
+  show up as bound violations that have nothing to do with the GPU.
 - A slot with a long `G_k` and no CPU stall is a *GPU-side* disturbance (platform scheduler, clock change).
   It is not flagged and not excused: it is a genuine sample and part of the platform floor.
 - **Backlog:** if slot `k-1` is still running at `r_k`, slot `k` is still launched (it queues on the RAN
@@ -837,8 +855,9 @@ Plots (`plots.py`, matplotlib, deadlines `D` and `D'` drawn as reference lines w
 each tenant" are evaluated over the sessions given; a missing tenant is listed as "not run", never
 assumed.
 
-**Preconditions** per session: the platform-floor test of section 4.7; `X - G` p99 <= 50 us in the
-`alone` blocks; disturbance rate `eps_C <= 1e-3`; all blocks used are `valid`. Otherwise the session is
+**Preconditions** per session: the platform-floor test of section 4.7; in the `alone` blocks, `X - G`
+spread (p99 minus p50) and drift of its p50 between blocks both `<= analysis.xg_spread_us` (50 us; the
+level of `X - G` is reported, not judged, section 4.3); disturbance rate `eps_C <= 1e-3`; all blocks used are `valid`. Otherwise the session is
 INCONCLUSIVE.
 
 Let `p0` be the pooled `alone` miss rate of the session (all `alone` blocks and the `alone` soak) and
@@ -990,6 +1009,9 @@ slotguard plot       RUN [RUN ...]
 slotguard sim        [--config C] [--out runs/]              CPU-only, simulated backend
 ```
 
+`--debug` (full tracebacks) is accepted before or after the command: `slotguard --debug probe` and
+`slotguard probe --debug` are the same.
+
 `run` and `demo` calibrate first (stored in the run directory) unless `--calib FILE` is given. `demo`
 uses the short calibration. `run` calls `analyze` and `plot` on its own output at the end. Exit code of
 `analyze` is 0 unless the files are malformed; claim outcomes are data, not errors.
@@ -1000,11 +1022,11 @@ uses the short calibration. `run` calls `analyze` and `plot` on its own output a
 |---|---|---|
 | P1 | Environment: versions, device, free memory, both streams are pool streams (not the default stream) | abort |
 | P2 | Cost of `perf_counter_ns`, `Event.query`, `Stream.query` (p50, p99.9) | if a loop iteration exceeds ~20 us, relax timing |
-| P3 | Each RAN stage captures into a graph and matches the eager checksum; whole slot captures; CPU cost of `replay()`; slot span | per stage: substitute; whole slot: stop |
+| P3 | Each RAN stage captures into a graph and matches the eager checksum; every preset captures; CPU cost of `replay()`; GPU span per preset (heavy / light) and per stage of preset `M` | per stage: substitute; whole slot: stop |
 | P4 | Stream placement: an event recorded after a long graph on the same stream completes only after it; an event on the other stream completes at once | stop (priorities and gating would be meaningless) |
-| P5 | Launch-to-start latency with and without the `stream.query()` flush | choose and record |
+| P5 | Launch-to-start latency with and without the `stream.query()` flush, and the part of it that remains after the launch call has returned (only that part is in `X`) | choose and record |
 | P6 | Overlap: a 5 ms matmul on the AI stream, then one RAN slot on the RAN stream. Does the slot finish before the matmul, and how much slower than alone? Repeated with priorities -3 / 0 | informational: early evidence for attribution and for claim B |
-| P7 | Pacing: 2 s of `alone` at `T = 500 us`; jitter, loop histogram, stalls | relax to `T = 1 ms`, `D = 3 ms` |
+| P7 | Pacing with the preset rule of `calibrate`: 4000 `alone` slots per preset, smallest first, at `T = 500 us` and, if none qualifies, at the relaxed timing; `C_1`, `J_1`, misses, jitter, `X - G`, stalls; predicted preset and timing | WARN: `calibrate` will relax to `T = 1 ms`, `D = 3 ms` by itself. FAIL: no preset qualifies at all |
 | P8 | Windows-side `nvidia-smi.exe` reachable; other GPU clients listed | warn; A5 recorded as unchecked |
 | P9 | OPTIONAL (`--greenctx`): green-context creation and effectiveness test | skip M4 |
 
@@ -1024,7 +1046,7 @@ timing:
   stall_us: 100
   cpu_core: 2
 ran:
-  preset: auto            # auto | S | M | L
+  preset: auto            # auto | XXS | XS | S | M | L
   pattern: "U"
   priority: -3            # used by prio, static_tdm, slotguard; 0 elsewhere
 calib:
@@ -1033,6 +1055,7 @@ calib:
   ran_slots: 100000       # 20000 with --short
   chunk_reps: 2000        # 500 with --short
   rehearsal_s: 30         # 10 with --short
+  preset_load: 0.5        # a preset qualifies if C_1 + J_1 <= preset_load * T
 tenants:
   matmul: {n: 2048, rungs: [16, 32, 64, 128, 256, 512, 1024, 2048]}
   mlp:    {d_in: 256, hidden: 512, d_out: 16, lr: 0.01, rungs: [64, 256, 1024, 4096]}
@@ -1051,6 +1074,7 @@ experiments:
   variable_load_pattern: "DDDDU"          # E6
 analysis:
   episode_gap_slots: 16
+  xg_spread_us: 50          # max p99 - p50 (and drift of p50) of X - G in alone blocks
 memory:
   cap_gib: 1.5              # PyTorch allocator only
   min_free_gib: 2.2
@@ -1189,8 +1213,8 @@ one.
 | Stage | Command | Time | What you get | Stop if |
 |---|---|---|---|---|
 | 0. No GPU | `pytest -m "not gpu"` then `slotguard sim` | 2 min | The bound holding (and breaking under a violated assumption) on the simulator; simulated plots | a test fails |
-| 1. Probe | `slotguard probe` | 1 min | `capabilities.json`; one line per check P1 to P8 | P1, P3 (whole slot) or P4 fails. P7 failing means: rerun everything with `T = 1 ms` |
-| 2. Calibrate | `slotguard calibrate --tenant matmul` | 3 min | `calib.json`: chosen RAN preset, `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, the feasibility line | `C_hat > T` even for preset `S` at `T = 1 ms`, or disturbance rate above 1e-3 (fix the environment, retry) |
+| 1. Probe | `slotguard probe` | 1 min | `capabilities.json`; one line per check P1 to P8 | P1, P3 (whole slot) or P4 fails, or P7 fails (no preset qualifies even at `T = 1 ms`). P7 WARN is not a stop: calibration relaxes the timing by itself |
+| 2. Calibrate | `slotguard calibrate --tenant matmul` | 3 min | `calib.json`: chosen RAN preset, `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, the feasibility line | calibration infeasible (no preset qualifies even at `T = 1 ms`), or disturbance rate above 1e-3 (fix the environment, retry) |
 | 3. Demo | `slotguard demo` | under 10 min | `runs/<id>/plots/demo.png`: response-time CCDF, miss rates and AI throughput for `alone`, `naive`, `naive_xproc`, `prio`, `chunk`, `static_tdm`, `slotguard-b0`, from 10 s blocks | neither `naive` nor `naive_xproc` separates from `alone` in the CCDF: stop and rethink (section 7.7, step 3) |
 | 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, all five plots | session INCONCLUSIVE: fix the environment and repeat |
 | 5. Other tenants | `slotguard run --tenant mlp`, `slotguard run --tenant memcpy` | about 50 min each | Per-tenant results | as stage 4 |

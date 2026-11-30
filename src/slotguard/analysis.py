@@ -34,6 +34,7 @@ CHUNK_ARRAYS = {"c_rung": np.int32, "c_issue_ns": np.int64, "c_launch_done_ns": 
                 "c_done_ns": np.int64, "c_wcet_us": np.float32, "c_next_release_ns": np.int64,
                 "c_planned_cross": np.int8}
 PLATFORM = "on a laptop GPU under WSL2"
+XG_SPREAD_US = 50.0     # default of analysis.xg_spread_us (see session_status)
 
 
 # ----------------------------------------------------------------------------- basic statistics
@@ -145,6 +146,15 @@ def derive(block: Block) -> Derived:
                    measured=a["s_warmup"] == 0, stall=a["s_cpu_stall"] == 1)
 
 
+def xg_values(done_ns, submit_start_ns, X, G, use) -> np.ndarray:
+    """`X - G` of the slots launched onto an empty RAN stream (the previous slot had been seen
+    complete before this launch call began), restricted to `use`. Also used by probe P7."""
+    ok = np.zeros(done_ns.size, bool)
+    ok[1:] = (done_ns[:-1] >= 0) & (done_ns[:-1] <= submit_start_ns[1:]) & (done_ns[1:] >= 0)
+    ok &= use & np.isfinite(G) & np.isfinite(X)
+    return X[ok] - G[ok]
+
+
 def _fmt(v):
     if v is None or v == "":
         return ""
@@ -197,11 +207,7 @@ def summarize_block(block: Block, ref: dict) -> dict:
             if jf.size:
                 row.update(jit_p9999=percentile_censored(jf, 99.99), jit_max=float(jf.max()))
         if mode == "alone":
-            don, s0 = a["s_done_ns"], a["s_submit_start_ns"]
-            ok = np.zeros(don.size, bool)
-            ok[1:] = (don[:-1] >= 0) & (don[:-1] <= s0[1:]) & (don[1:] >= 0)
-            ok &= ms & np.isfinite(d.G)
-            xg = d.X[ok] - d.G[ok]
+            xg = xg_values(a["s_done_ns"], a["s_submit_start_ns"], d.X, d.G, ms)
             if xg.size:
                 row.update(xg_p50=percentile_censored(xg, 50), xg_p99=percentile_censored(xg, 99))
         ok = ~st
@@ -415,10 +421,27 @@ def session_status(s: SessionData) -> dict:
             reasons.append(f"alone miss rate {p0:.2e} > 1e-3")
         if e0 / len(alone) > 1:
             reasons.append(f"{e0} miss episodes in {len(alone)} alone blocks (> 1 per block)")
+    # X - G (CPU-side minus GPU-side span of a slot launched onto an empty stream). A constant
+    # offset is the platform's launch latency; it is inside every measured X, hence inside C_hat,
+    # and is only reported. What invalidates a session is an offset that varies: within a block
+    # (p99 - p50) or between the alone blocks (drift of p50), beyond analysis.xg_spread_us.
+    lim = float(s.calib.get("_xg_spread_us", XG_SPREAD_US))
     xg = [r["xg_p99"] for r in alone if r.get("xg_p99") not in ("", None)]
     xg_p99 = max(xg) if xg else None
-    if xg_p99 is not None and xg_p99 > 50:
-        reasons.append(f"X - G p99 {xg_p99:.1f} us > 50 us in alone blocks")
+    pairs = [(float(r["xg_p50"]), float(r["xg_p99"])) for r in alone
+             if r.get("xg_p50") not in ("", None) and r.get("xg_p99") not in ("", None)]
+    xg_p50 = xg_spread = xg_drift = None
+    if pairs:
+        p50s = [a for a, _ in pairs]
+        xg_p50 = float(np.median(p50s))
+        xg_spread = max(b - a for a, b in pairs)
+        xg_drift = max(p50s) - min(p50s)
+        if xg_spread > lim:
+            reasons.append(f"X - G spread (p99 - p50) {xg_spread:.1f} us > {lim:g} us in an "
+                           f"alone block (offset p50 {xg_p50:.1f} us)")
+        if xg_drift > lim:
+            reasons.append(f"X - G offset drifts by {xg_drift:.1f} us > {lim:g} us between "
+                           f"alone blocks")
     eps_c = s.calib.get("eps_c")
     if eps_c is not None and eps_c > 1e-3:
         reasons.append(f"disturbance rate eps_C {eps_c:.2e} > 1e-3")
@@ -426,7 +449,8 @@ def session_status(s: SessionData) -> dict:
     if bad:
         reasons.append(f"invalid blocks: {', '.join(sorted(set(bad)))}")
     return {"run_id": s.run_id, "tenant": s.tenant, "status": "INCONCLUSIVE" if reasons else "OK",
-            "reasons": reasons, "p0": p0, "e0": e0, "n0": n0, "eps_c": eps_c, "xg_p99": xg_p99}
+            "reasons": reasons, "p0": p0, "e0": e0, "n0": n0, "eps_c": eps_c, "xg_p99": xg_p99,
+            "xg_p50": xg_p50, "xg_spread": xg_spread, "xg_drift": xg_drift, "xg_limit": lim}
 
 
 def _a_i(s: SessionData, mode: str, key: str) -> dict:
@@ -699,6 +723,8 @@ def session_from_run(run_dir: str) -> SessionData:
     if meta and isinstance(meta.get("config"), dict):
         calib["_variable_pattern"] = meta["config"].get("experiments", {}).get(
             "variable_load_pattern", "DDDDU")
+        calib["_xg_spread_us"] = float(meta["config"].get("analysis", {}).get(
+            "xg_spread_us", XG_SPREAD_US))
     tenant = (meta or {}).get("tenant") or calib.get("tenant") or "matmul"
     return SessionData(run_id=(meta or {}).get("run_id", os.path.basename(run_dir.rstrip("/"))),
                        tenant=tenant, calib=calib, rows=rows,
@@ -742,6 +768,10 @@ def result_lines(claims: dict) -> list[str]:
     for s in claims["sessions"]:
         if s["status"] != "OK":
             lines.insert(1, f"  {s['tenant']} INCONCLUSIVE because: " + "; ".join(s["reasons"]))
+        if s.get("xg_spread") is not None:
+            lines.append(f"  X - G in alone blocks [{s['tenant']}]: offset p50 {s['xg_p50']:.1f} "
+                         f"us (reported only), spread {s['xg_spread']:.1f} us, drift "
+                         f"{s['xg_drift']:.1f} us (limit {s['xg_limit']:g} us)")
     for t, r in c["C"]["per_tenant"].items():
         lines.append(f"  C[{t}]: C-i={r['C-i']} C-ii={r['C-ii']} C-iii={r['C-iii']} "
                      f"C-iv={r['C-iv']} C-v={r['C-v']}")

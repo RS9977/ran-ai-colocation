@@ -8,7 +8,7 @@ import os
 import sys
 import traceback
 
-from .config import TENANT_NAMES, load_config
+from .config import RAN_PRESETS, TENANT_NAMES, load_config
 from .errors import BadInput, GpuUnavailable, SlotguardError
 
 BACKENDS = ("torch", "sim", "cpu")
@@ -24,14 +24,21 @@ def build_parser() -> argparse.ArgumentParser:
                                  "work next to a periodic hard-deadline GPU workload.")
     ap.add_argument("--debug", action="store_true", help="show full tracebacks")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    # --debug is accepted before or after the command. SUPPRESS: a subparser default must not
+    # overwrite a --debug given before the command.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
+                        help="show full tracebacks")
 
-    p = sub.add_parser("probe", help="capability and timing checks P1 to P9")
+    p = sub.add_parser("probe", parents=[common],
+                       help="capability and timing checks P1 to P9")
     p.add_argument("--out", default="capabilities.json")
     p.add_argument("--greenctx", action="store_true", help="also run the green-context probe (P9)")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_probe)
 
-    p = sub.add_parser("calibrate", help="measure the execution-time bounds")
+    p = sub.add_parser("calibrate", parents=[common],
+                       help="measure the execution-time bounds")
     p.add_argument("--config")
     p.add_argument("--tenant", choices=TENANTS, default="matmul")
     p.add_argument("--short", action="store_true")
@@ -40,14 +47,16 @@ def build_parser() -> argparse.ArgumentParser:
     _add_backend(p)
     p.set_defaults(func=cmd_calibrate)
 
-    p = sub.add_parser("demo", help="matmul, 10 s blocks, 1 repetition, demo.png")
+    p = sub.add_parser("demo", parents=[common],
+                       help="matmul, 10 s blocks, 1 repetition, demo.png")
     p.add_argument("--config")
     p.add_argument("--out", default="runs")
     p.add_argument("--dry-run", action="store_true")
     _add_backend(p)
     p.set_defaults(func=cmd_demo)
 
-    p = sub.add_parser("run", help="one full session for one tenant")
+    p = sub.add_parser("run", parents=[common],
+                       help="one full session for one tenant")
     p.add_argument("--config")
     p.add_argument("--tenant", choices=TENANTS, required=True)
     p.add_argument("--modes", nargs="+")
@@ -61,17 +70,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_backend(p)
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("analyze", help="summary.csv and claims.json per run; combined in --out")
+    p = sub.add_parser("analyze", parents=[common],
+                       help="summary.csv and claims.json per run; combined in --out")
     p.add_argument("runs", nargs="+", metavar="RUN")
     p.add_argument("--out")
     p.set_defaults(func=cmd_analyze)
 
-    p = sub.add_parser("plot", help="the five figures per run")
+    p = sub.add_parser("plot", parents=[common],
+                       help="the five figures per run")
     p.add_argument("runs", nargs="+", metavar="RUN")
     p.add_argument("--out")
     p.set_defaults(func=cmd_plot)
 
-    p = sub.add_parser("sim", help="CPU-only: the condition matrix on the simulated backend")
+    p = sub.add_parser("sim", parents=[common],
+                       help="CPU-only: the condition matrix on the simulated backend")
     p.add_argument("--config")
     p.add_argument("--out", default="runs")
     p.set_defaults(func=cmd_sim)
@@ -120,7 +132,7 @@ def _print_plan(cfg, tenant, *, demo, modes=None, reps=None, no_soak=False, soak
 def _calib_seconds(cfg, tenant, short) -> float:
     c = cfg.calib
     slots, reps, reh = (20000, 500, 10) if short else (c.ran_slots, c.chunk_reps, c.rehearsal_s)
-    n_presets = 3 if cfg.ran.preset == "auto" else 1
+    n_presets = len(RAN_PRESETS) if cfg.ran.preset == "auto" else 1     # upper limit
     alone = n_presets * (slots * cfg.timing.period_us / 1e6 + cfg.timing.warmup_s)
     rungs = len(getattr(cfg.tenants, tenant).rungs) * 2.0
     return alone + rungs + reh + cfg.timing.warmup_s + 30
@@ -150,11 +162,12 @@ def cmd_calibrate(a) -> int:
     if a.dry_run:
         import yaml
         print(yaml.safe_dump(cfg.to_dict(), sort_keys=False, default_flow_style=None).rstrip())
-        presets = ["S", "M", "L"] if cfg.ran.preset == "auto" else [cfg.ran.preset]
+        presets = list(RAN_PRESETS) if cfg.ran.preset == "auto" else [cfg.ran.preset]
         c = cfg.calib
         slots, reps, reh = (20000, 500, 10) if a.short else (c.ran_slots, c.chunk_reps,
                                                              c.rehearsal_s)
-        print(f"calibration plan: presets {presets} x {slots} alone slots; "
+        print(f"calibration plan: presets {presets} (smallest first, until one does not "
+              f"qualify) x {slots} alone slots; "
               f"{len(getattr(cfg.tenants, a.tenant).rungs)} rungs x up to {reps} chunks; "
               f"rehearsal {reh} s; estimated {_calib_seconds(cfg, a.tenant, a.short) / 60:.1f} min")
         return 0

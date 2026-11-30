@@ -91,7 +91,8 @@ N = 60000
 
 def row(mode, cond=None, rep=0, *, n=N, miss=0, ep=0, miss_t=None, ep_t=None, flag=0, flag_ep=0,
         soak=False, beta=None, pattern="U", ai_norm="", viol=0, viol_ep=0, chunks=0, overrun=0,
-        exc_c=0, exc_j=0, drop=0, p999=200.0, med_chunk=float("nan"), rung="", xg=5.0, valid=1):
+        exc_c=0, exc_j=0, drop=0, p999=200.0, med_chunk=float("nan"), rung="", xg=5.0, valid=1,
+        xg50=None):
     miss_t = miss if miss_t is None else miss_t
     ep_t = ep if ep_t is None else ep_t
     ev = {"D": {"n": miss, "ep": ep, "n_ns": miss, "ep_ns": ep},
@@ -104,6 +105,7 @@ def row(mode, cond=None, rep=0, *, n=N, miss=0, ep=0, miss_t=None, ep_t=None, fl
             "n_chunks": chunks, "n_overrun": overrun, "n_exceed_c": exc_c, "n_exceed_j": exc_j,
             "resp_p999": p999, "_median_chunk_us": med_chunk, "rung": rung,
             "xg_p99": xg if mode == "alone" else "", "valid": valid, "tightness": 0.8,
+            "xg_p50": (xg - 3.0 if xg50 is None else xg50) if mode == "alone" else "",
             "_ev": ev, "_misses": []}
 
 
@@ -159,6 +161,41 @@ def test_all_pass_clean():
     assert "platform floor" in c["claims"]["C"]["wording"]
     assert c["not_run"] == ["mlp", "memcpy"]
     assert c["valid_for_claims"] is True
+
+
+def _with_xg(pairs, calib=None):
+    s = session()
+    alone = [r for r in s.rows if r["mode"] == "alone"]
+    for r, (p50, p99) in zip(alone, pairs * len(alone)):
+        r["xg_p50"], r["xg_p99"] = p50, p99
+    if calib:
+        s.calib = dict(s.calib, **calib)
+    return evaluate_claims([s])["sessions"][0]
+
+
+def test_xg_constant_offset_is_reported_not_judged():
+    st = _with_xg([(90.0, 110.0)])            # 90 us launch latency, steady: fine
+    assert st["status"] == "OK" and st["xg_p50"] == 90.0 and st["xg_p99"] == 110.0
+    assert st["xg_spread"] == 20.0 and st["xg_drift"] == 0.0 and st["xg_limit"] == 50.0
+
+
+def test_xg_spread_or_drift_makes_session_inconclusive():
+    st = _with_xg([(20.0, 90.0)])             # varies within a block
+    assert st["status"] == "INCONCLUSIVE" and "spread" in st["reasons"][0]
+    st = _with_xg([(20.0, 30.0), (80.0, 90.0)])   # steady within blocks, drifts between them
+    assert st["status"] == "INCONCLUSIVE" and "drifts" in st["reasons"][0]
+    assert _with_xg([(20.0, 90.0)], {"_xg_spread_us": 100.0})["status"] == "OK"   # config key
+    assert _with_xg([(20.0, 90.0)], {"_xg_spread_us": float("inf")})["status"] == "OK"
+
+
+def test_xg_values_only_slots_launched_onto_an_empty_stream():
+    from slotguard.analysis import xg_values
+    done = np.array([100, 1050, 1100, -1, 2100], np.int64)
+    sub0 = np.array([0, 500, 1000, 1500, 2000], np.int64)      # slot 2 launched before 1 done
+    X = np.array([90.0, 190.0, 95.0, np.inf, 80.0])
+    G = np.array([50.0, 60.0, 55.0, np.nan, 50.0])
+    v = xg_values(done, sub0, X, G, np.ones(5, bool))
+    assert v.tolist() == [130.0]          # slot 1 only: 0 has no predecessor, 4 follows a loss
 
 
 def test_inconclusive_when_floor_noisy():

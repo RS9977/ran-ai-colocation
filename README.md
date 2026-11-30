@@ -8,7 +8,12 @@ response time has an analytic bound whose assumptions are audited in every run.
 
 **Status:** GPU code paths are written but were developed without access to a GPU; run stages 1 to 3
 below to validate them on your machine. The simulator, the scheduler, the dispatcher loop and the
-analysis are tested on CPU (`pytest -m "not gpu"`, `slotguard sim`). No GPU result exists yet.
+analysis are tested on CPU (`python -m pytest -m "not gpu"`, `slotguard sim`). No claim has been
+evaluated on a GPU yet. The first probe on the target laptop showed that the default slot (preset
+`M`) needs about 570 us of GPU time, more than the 500 us period: its cost is set by its kernel
+count, not by its tensor sizes. Two smaller presets (`XS`, `XXS`) were added for that reason, and
+calibration decides by measurement which preset and which timing (0.5 ms / 1.5 ms, or relaxed to
+1 ms / 3 ms) the machine supports.
 
 The full design, including every definition and pass/fail criterion, is in
 [docs/DESIGN.md](docs/DESIGN.md).
@@ -17,9 +22,11 @@ Open points that only a run on the GPU can settle, each reported by `slotguard p
 session itself: whether every stage of the slot (cuFFT, complex matmul, `index_add_`) and the
 whole-network training step capture as CUDA graphs (a stage that does not is replaced by an
 equal-cost matmul, and that is recorded); whether the driver applies a stream's priority to a graph
-launched on it; how large the launch-to-start latency is under WSL2 (a session is INCONCLUSIVE if
-the CPU-side and GPU-side spans of the RAN alone differ by more than 50 us at p99); and whether the
-green-context driver calls work at all on this stack (optional probe, expected not to).
+launched on it; how steady the launch-to-start latency is under WSL2 (its level is harmless, because
+it is inside every measured execution time; a session is INCONCLUSIVE if the difference between the
+CPU-side and GPU-side spans of the RAN alone *varies* by more than `analysis.xg_spread_us`, 50 us);
+and whether the green-context driver calls work at all on this stack (optional probe, expected not
+to).
 
 ## The problem
 
@@ -116,24 +123,40 @@ no browser video. Do not go past a red stop condition.
 
 | Stage | Command | Time | What you get | Stop if |
 |---|---|---|---|---|
-| 0. No GPU | `pytest -m "not gpu"` then `slotguard sim` | 2 min | The bound holding (and breaking under a violated assumption) on the simulator; simulated plots | a test fails |
-| 1. Probe | `slotguard probe` | 1 min | `capabilities.json`; one line per check P1 to P8 | P1, P3 (whole slot) or P4 fails. P7 failing means: rerun everything with `T = 1 ms` |
-| 2. Calibrate | `slotguard calibrate --tenant matmul` | 3 min | `calib.json`: RAN preset, `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, feasibility line | `C_hat > T` even for preset S at `T = 1 ms`, or disturbance rate above 1e-3 |
+| 0. No GPU | `python -m pytest -m "not gpu"` then `slotguard sim` | 2 min | The bound holding (and breaking under a violated assumption) on the simulator; simulated plots | a test fails |
+| 1. Probe | `slotguard probe` | 1 min | `capabilities.json`; one line per check P1 to P8 | P1, P3 (whole slot) or P4 fails, or P7 fails (no RAN preset qualifies even at `T = 1 ms`). P7 WARN is not a stop: it predicts that calibration will relax the timing, which it does by itself |
+| 2. Calibrate | `slotguard calibrate --tenant matmul` | 3 to 10 min | `calib.json`: RAN preset and timing (presets are tried smallest first; relaxed to `T = 1 ms`, `D = 3 ms` if none qualifies at 0.5 ms), `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, feasibility line | calibration infeasible (no preset qualifies even at `T = 1 ms`), or disturbance rate above 1e-3 |
 | 3. Demo | `slotguard demo` | under 10 min | `runs/<id>/plots/demo.png` for `alone`, `naive`, `naive_xproc`, `prio`, `chunk`, `static_tdm`, `slotguard-b0` from 10 s blocks | neither `naive` nor `naive_xproc` separates from `alone`: stop and rethink |
 | 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, five plots | session INCONCLUSIVE: fix the environment and repeat |
 | 5. Other tenants | `slotguard run --tenant mlp`, `slotguard run --tenant memcpy` | about 50 min each | Per-tenant results | as stage 4 |
 | 6. Combine | `slotguard analyze runs/A runs/B runs/C --out runs/combined`, then `slotguard plot runs/A runs/B runs/C --out runs/combined` | 1 min | Combined `claims.json` and figures | |
 | 7. Optional | `--soak-bmax`, `--soak-min 60`, `slotguard_auto`, `chunk_prio`, `probe --greenctx` | as needed | Secondary results | |
 
-After stage 1, `pytest -m gpu` runs the GPU smoke tests. Every GPU command accepts `--dry-run`, which
-prints the resolved configuration, the ordered block list and the estimated wall time without
-touching CUDA. Exit codes: 0 success, 2 a blocking check failed, 3 CUDA not available, 4 malformed
-input; `--debug` shows full tracebacks.
+After stage 1, `python -m pytest -m gpu` runs the GPU smoke tests. Every GPU command accepts
+`--dry-run`, which prints the resolved configuration, the ordered block list and the estimated wall
+time without touching CUDA. Exit codes: 0 success, 2 a blocking check failed, 3 CUDA not available,
+4 malformed input. `--debug` shows full tracebacks; it may be given before or after the command
+(`slotguard --debug probe` or `slotguard probe --debug`).
+
+Notes on the environment:
+
+- Use `python -m pytest`, not a bare `pytest`: a `pytest` found on `PATH` may belong to another
+  Python than the one of the virtual environment.
+- Anaconda Python (MKL build of NumPy): child processes are started with `MKL_THREADING_LAYER=GNU`,
+  because an inherited `INTEL` setting makes a child that imports PyTorch abort ("incompatible with
+  libgomp.so.1"). If you start Python children of your own, export `MKL_THREADING_LAYER=GNU`.
+- RAN presets, smallest first: `XXS` (front end only: OFDM demodulation, channel estimation,
+  equalisation), `XS` (all five stages, one decoder iteration), `S`, `M`, `L`. Calibration chooses
+  the largest preset with `C_1 + J_1 <= calib.preset_load * T` (default 0.5); `ran.preset` fixes one.
+- "dispatcher scheduling class: other" means `SCHED_FIFO` was not permitted (the usual case for an
+  unprivileged user under WSL2). The run is valid; the class is recorded in `meta.json`. To allow
+  it for one shell: `sudo prlimit --pid $$ --rtprio=10:10` (kernel 6.12 or later only; the request
+  is skipped on older kernels).
 
 ## Try it without a GPU
 
 ```
-pytest -m "not gpu"      # policy, dispatcher, simulator, guarantee tests, analysis, CLI
+python -m pytest -m "not gpu"   # policy, dispatcher, simulator, guarantee tests, analysis, CLI
 slotguard sim            # the in-process condition matrix on a simulated GPU, about 15 s
 ```
 
@@ -152,7 +175,9 @@ episode test alone cannot separate from the floor).
 - Jitter `J_k`: release to the return of the slot's launch call. Execution span `X_k`: launch-call
   return to completion detection. Response `R_k = J_k + X_k`, the primary metric; completion is
   detected at most one loop iteration late, so `R_k` is conservative. `G_k` (CUDA events) is a
-  cross-check.
+  cross-check: the level of `X_k - G_k` in the RAN-alone blocks is the platform's launch latency
+  and is only reported (it is inside `C_hat`); its spread (p99 minus p50) and its drift between
+  blocks must stay below `analysis.xg_spread_us`.
 - Miss: `R_k > D`, or the slot was dropped (more than 8 slots outstanding), or unfinished. Every
   result is also evaluated at the tight deadline `D' = T`. Dropped and unfinished slots are censored
   (`+inf`), never left out.
@@ -174,9 +199,11 @@ episode test alone cannot separate from the floor).
 
 - **Synthetic L1.** Fixed shapes, no real decoding, no data-dependent early termination, one cell, no
   fronthaul. Real slot load varies per slot, which makes `C_ran` harder to bound.
-- **Unrealistic slack.** The synthetic slot uses about a tenth of its deadline and never overlaps the
-  next slot; a loaded real L1 uses most of it. The tight-deadline column narrows this gap but does not
-  close it.
+- **Unrealistic slack.** The synthetic slot is sized by calibration to use at most half of its period
+  (a sixth of its deadline) and never overlaps the next slot; a loaded real L1 uses most of its
+  deadline. The tight-deadline column narrows this gap but does not close it. On the target laptop
+  the smallest presets are a front end without a decoder, because per-kernel overhead under WSL2
+  makes the full pipeline longer than a 0.5 ms period.
 - **Measured, not proven, bounds.** An observed maximum plus a margin is not a worst case, samples
   classified as disturbances are excluded by a declared rule, and a ten-minute soak cannot exclude
   rare events.

@@ -11,7 +11,7 @@ timing:
   stall_us: 100
   cpu_core: 2
 ran:
-  preset: auto            # auto | S | M | L
+  preset: auto            # auto | XXS | XS | S | M | L
   pattern: "U"
   priority: -3            # used by prio, static_tdm, slotguard; 0 elsewhere
 calib:
@@ -20,6 +20,7 @@ calib:
   ran_slots: 100000       # 20000 with --short
   chunk_reps: 2000        # 500 with --short
   rehearsal_s: 30         # 10 with --short
+  preset_load: 0.5        # a preset qualifies if C_1 + J_1 <= preset_load * T
 tenants:
   matmul: {n: 2048, rungs: [16, 32, 64, 128, 256, 512, 1024, 2048]}
   mlp:    {d_in: 256, hidden: 512, d_out: 16, lr: 0.01, rungs: [64, 256, 1024, 4096]}
@@ -38,6 +39,7 @@ experiments:
   variable_load_pattern: "DDDDU"          # E6
 analysis:
   episode_gap_slots: 16
+  xg_spread_us: 50          # max p99 - p50 (and drift of p50) of X - G in alone blocks
 memory:
   cap_gib: 1.5              # PyTorch allocator only
   min_free_gib: 2.2

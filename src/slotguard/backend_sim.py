@@ -16,7 +16,7 @@ from .clock import FakeClock
 INF = 1 << 62
 
 # Stand-in slot cost multipliers per RAN preset (the simulator default spec is preset M).
-PRESET_SCALE = {"S": 0.7, "M": 1.0, "L": 1.6}
+PRESET_SCALE = {"XXS": 0.3, "XS": 0.5, "S": 0.7, "M": 1.0, "L": 1.6}
 
 
 @dataclass
