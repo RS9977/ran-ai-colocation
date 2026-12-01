@@ -87,8 +87,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out")
     p.set_defaults(func=cmd_analyze)
 
+    p = sub.add_parser("report", parents=[common],
+                       help="RESULTS.md per run (several runs: one file, needs --out)")
+    p.add_argument("runs", nargs="+", metavar="RUN")
+    p.add_argument("--out", metavar="FILE")
+    p.set_defaults(func=cmd_report)
+
     p = sub.add_parser("plot", parents=[common],
-                       help="the five figures per run")
+                       help="the six figures per run")
     p.add_argument("runs", nargs="+", metavar="RUN")
     p.add_argument("--out")
     p.set_defaults(func=cmd_plot)
@@ -261,6 +267,14 @@ def cmd_analyze(a) -> int:
         print(line)
     if a.out and len(a.runs) > 1:
         print(f"combined claims written to {os.path.join(a.out, 'claims.json')}")
+    return 0
+
+
+def cmd_report(a) -> int:
+    from .report import write_report
+    if len(a.runs) > 1 and not a.out:
+        raise BadInput("several runs need --out FILE (one RESULTS.md with one section per run)")
+    print(write_report(a.runs, a.out))
     return 0
 
 

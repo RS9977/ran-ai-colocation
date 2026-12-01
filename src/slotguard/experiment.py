@@ -641,7 +641,7 @@ def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, b
         "rungs": rungs, "work_units": [tenant.work_units(i) for i in range(len(rungs))],
         "stalls": None, "backoffs": None, "temp_start": None, "temp_end": None,
         "mem_peak_mb": None, "valid": False, "invalid_reason": None, "verify": None,
-        "completed": False, "chunk_log_full": False, "xproc": None,
+        "completed": False, "chunk_log_full": False, "xproc": None, "xproc_stop": None,
         "n_slots_total": n_slots, "warmup_slots": warm,
         "keepalive": calib.get("keepalive") or {"enabled": False}, "clock_start": None,
         "clock_end": None, "drop_diag": None,
@@ -678,8 +678,10 @@ def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, b
                             stall_ns=int(cfg.timing.stall_us * 1000),
                             ran_enabled=cond.mode != "ai_alone", chunk_capacity=cap)
         if child is not None:
-            meta["xproc"] = stop_xproc(child)
+            stop = stop_xproc(child)
             child = None
+            meta["xproc"] = stop.get("result")
+            meta["xproc_stop"] = {k: v for k, v in stop.items() if k != "result"}
         arrays = _log_arrays(log, rungs)
         if log.s_dropped.any():
             meta["drop_diag"] = drop_diag(log, len(rungs) if ka else None)
@@ -697,8 +699,8 @@ def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, b
         peak = meta.get("mem_peak_mb")
         if peak is not None and peak > cfg.memory.cap_gib * 1024:
             reasons.append(f"peak memory {peak:.0f} MB above the cap")
-        if cond.mode == "naive_xproc" and not meta["xproc"]:
-            reasons.append("xproc child reported nothing")
+        if cond.mode == "naive_xproc":
+            reasons += xproc_invalid_reasons(meta)
         meta["valid"] = not reasons
         meta["invalid_reason"] = "; ".join(reasons) or None
     except KeyboardInterrupt:
@@ -717,7 +719,84 @@ def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, b
 
 # ----------------------------------------------------------------------------- xproc child
 
-def start_xproc(cfg, cfg_path, device="cuda"):
+@dataclass
+class XprocChild:
+    """A running naive_xproc child: the process, a line reader on its stdout (binary pipe), the
+    temporary file that receives its stderr, and the time it took to print READY."""
+    proc: Any
+    reader: Any
+    stderr: Any
+    t_ready_s: float = 0.0
+
+
+class _LineReader:
+    """Lines of a binary pipe, read with select + os.read and split here. (A text wrapper's
+    readline() after select would hide lines already buffered in the wrapper from select.)"""
+
+    def __init__(self, fd: int) -> None:
+        self.fd = fd
+        self.buf = b""
+        self.eof = False
+
+    def next_line(self, deadline: float) -> bytes | None:
+        """The next complete line, or None at EOF or when `deadline` (monotonic) has passed."""
+        import select
+        while True:
+            i = self.buf.find(b"\n")
+            if i >= 0:
+                line, self.buf = self.buf[:i], self.buf[i + 1:]
+                return line
+            if self.eof:
+                if self.buf:
+                    line, self.buf = self.buf, b""
+                    return line
+                return None
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            try:
+                r, _, _ = select.select([self.fd], [], [], rem)
+            except (OSError, ValueError):
+                self.eof = True
+                continue
+            if not r:
+                return None
+            try:
+                data = os.read(self.fd, 65536)
+            except OSError:
+                data = b""
+            if data:
+                self.buf += data
+            else:
+                self.eof = True
+
+
+def _stderr_tail(child, n: int = 800) -> str:
+    try:
+        f = child.stderr
+        f.flush()
+        f.seek(0)
+        return f.read().decode("utf-8", errors="replace")[-n:]
+    except Exception:  # a closed or missing file: nothing to show
+        return ""
+
+
+def xproc_invalid_reasons(meta: dict) -> list[str]:
+    """A naive_xproc block is valid iff the child was alive at the stop and reported at least
+    one completed chunk (a progress line is enough)."""
+    st = meta.get("xproc_stop") or {}
+    res = meta.get("xproc")
+    if not st.get("alive_at_stop"):
+        tail = (st.get("stderr_tail") or "").strip()[-300:]
+        return [f"xproc child exited during the block (return code {st.get('returncode')}): "
+                f"{tail}"]
+    if not (isinstance(res, dict) and (res.get("chunks") or 0) > 0):
+        return ["xproc child completed no chunk"]
+    return []
+
+
+def start_xproc(cfg, cfg_path, device="cuda", *, extra_args=(), ready_s=120.0) -> XprocChild:
+    import tempfile
     core = cfg.timing.cpu_core
     cmd = [sys.executable, "-m", "slotguard.xproc", "--tenant", "matmul", "--core",
            str(xproc_core(core))]
@@ -725,50 +804,102 @@ def start_xproc(cfg, cfg_path, device="cuda"):
         cmd += ["--device", device]
     if cfg_path:
         cmd += ["--config", cfg_path]
-    child = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                             env=child_env())
-    deadline = time.monotonic() + 60.0
-    import selectors
-    sel = selectors.DefaultSelector()
-    sel.register(child.stdout, selectors.EVENT_READ)
-    try:
-        while time.monotonic() < deadline:
-            if not sel.select(timeout=max(0.0, deadline - time.monotonic())):
-                break
-            line = child.stdout.readline()
-            if not line:
-                break
-            if line.strip() == "READY":
-                return child
-    finally:
-        sel.close()
+    cmd += [str(x) for x in extra_args]
+    err = tempfile.TemporaryFile()
+    t0 = time.monotonic()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, env=child_env())
+    child = XprocChild(proc=proc, reader=_LineReader(proc.stdout.fileno()), stderr=err)
+    deadline = t0 + float(ready_s)
+    while True:
+        line = child.reader.next_line(deadline)
+        if line is None:
+            break
+        if line.strip() == b"READY":
+            child.t_ready_s = time.monotonic() - t0
+            return child
+    with contextlib.suppress(Exception):
+        proc.kill()
+    with contextlib.suppress(Exception):
+        proc.wait(timeout=5)
+    tail = _stderr_tail(child)
+    rc = proc.poll()
     kill_xproc(child)
-    err = (child.stderr.read() or "")[-800:] if child.stderr else ""
-    raise RuntimeError(f"xproc child did not print READY within 60 s; stderr tail: {err}")
+    raise RuntimeError(f"xproc child did not print READY within {float(ready_s):g} s (return "
+                       f"code {rc}); stderr tail: {tail}")
 
 
-def stop_xproc(child) -> dict | None:
-    child.terminate()
+def stop_xproc(child, timeout_s: float = 20.0) -> dict:
+    """Stop the child and collect its report; never returns None and never raises.
+
+    SIGTERM, then lines are read until one with `"final": true`, EOF or `timeout_s`; the result
+    is the last line that parsed as a JSON object (final or progress). Then the process gets 5 s
+    to exit and is killed otherwise; the result is kept either way. `outcome`: `exited_early`
+    (the child was no longer running at the stop), `final`, `progress` or `no_report`."""
+    t0 = time.monotonic()
+    out = {"result": None, "outcome": "no_report", "alive_at_stop": False, "returncode": None,
+           "killed": False, "stop_s": 0.0, "n_lines": 0, "stderr_tail": ""}
+    final = False
     try:
-        out, _ = child.communicate(timeout=10)
-    except subprocess.TimeoutExpired:
-        kill_xproc(child)
-        return None
-    for line in reversed((out or "").splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
+        proc = child.proc
+        alive = proc.poll() is None
+        out["alive_at_stop"] = alive
+        if alive:
+            with contextlib.suppress(Exception):
+                proc.terminate()
+        deadline = t0 + float(timeout_s)
+        while True:
+            line = child.reader.next_line(deadline)
+            if line is None:
+                break
+            s = line.strip()
+            if not s.startswith(b"{"):
+                continue
             try:
-                return json.loads(line)
+                obj = json.loads(s.decode("utf-8", errors="replace"))
             except ValueError:
-                return None
-    return None
+                continue
+            if not isinstance(obj, dict):
+                continue
+            out["n_lines"] += 1
+            out["result"] = obj
+            if obj.get("final"):
+                final = True
+                break
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(Exception):
+                proc.kill()
+            out["killed"] = True
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=5)
+        out["returncode"] = proc.poll()
+    except Exception as e:  # recorded, never raised: the block decides from the fields
+        out["error"] = f"{type(e).__name__}: {e}"
+    if not out["alive_at_stop"]:
+        out["outcome"] = "exited_early"
+    elif final:
+        out["outcome"] = "final"
+    elif out["result"] is not None:
+        out["outcome"] = "progress"
+    out["stderr_tail"] = _stderr_tail(child)
+    out["stop_s"] = time.monotonic() - t0
+    kill_xproc(child)
+    return out
 
 
 def kill_xproc(child) -> None:
+    """Kill the child (if it still runs) and close its pipe and its stderr file."""
+    proc = getattr(child, "proc", child)
     with contextlib.suppress(Exception):
-        child.kill()
+        if proc.poll() is None:
+            proc.kill()
     with contextlib.suppress(Exception):
-        child.wait(timeout=5)
+        proc.wait(timeout=5)
+    with contextlib.suppress(Exception):
+        proc.stdout.close()
+    with contextlib.suppress(Exception):
+        child.stderr.close()
 
 
 # ----------------------------------------------------------------------------- sessions
@@ -911,12 +1042,18 @@ def _block_line(pb, meta, path) -> str:
     from .analysis import load_block, summarize_block
     try:
         r = summarize_block(load_block(path), {})
-        s = (f"slots={r['n_slots']} miss={r['n_miss']} drop={r['n_drop']} "
+        s = (f"slots={r['n_slots']} miss={r['n_miss']} miss_tight={r['n_miss_tight']} "
+             f"drop={r['n_drop']} "
              f"p99.9={r['resp_p999'] if r['resp_p999'] != '' else '-'} chunks={r['n_chunks']}")
         if (meta.get("keepalive") or {}).get("enabled"):
             s += f" fillers={r['n_keepalive']}"
     except Exception as e:  # never fail the session on a report line
         s = f"(summary unavailable: {e})"
+    st = meta.get("xproc_stop")
+    if meta.get("mode") == "naive_xproc" and isinstance(st, dict):
+        s += f" xproc={st.get('outcome')}"
+        if float(st.get("stop_s") or 0.0) > 2.0:
+            s += f" stop={float(st['stop_s']):.1f}s"
     v = "valid" if meta.get("valid") else f"INVALID ({meta.get('invalid_reason')})"
     return f"[{pb.order + 1:>3}] {pb.cond.cond_id:<24} rep{pb.rep} {s} {v}"
 
@@ -928,6 +1065,11 @@ def finish_run(run_dir: str) -> None:
         print(line)
     from .plots import plot_run
     plot_run(run_dir)
+    try:   # like a figure: a failure of the report never fails the run
+        from .report import write_report
+        write_report([run_dir], None)
+    except Exception as e:
+        print(f"report skipped: {type(e).__name__}: {e}")
 
 
 def sim_config(cfg: Config) -> Config:

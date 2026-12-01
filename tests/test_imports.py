@@ -5,7 +5,7 @@ import sys
 from slotguard.experiment import child_env
 
 LEFT = ["config", "clock", "clockstate", "policy", "dispatcher", "backend_sim", "analysis", "plots",
-        "calibrate", "experiment", "cli"]
+        "calibrate", "experiment", "cli", "report"]
 RIGHT = ["backend_torch", "ran", "tenants", "probe", "xproc", "greenctx"]
 
 
@@ -37,6 +37,16 @@ def test_left_column_without_torch(tmp_path):
     p = _py(code, tmp_path)
     assert p.returncode == 0, p.stderr[-2000:]
     assert "OK" in p.stdout
+
+
+def test_analysis_and_report_import_neither_torch_nor_matplotlib(tmp_path):
+    code = ("import sys, importlib\n"
+            "for m in ('analysis', 'report'): importlib.import_module('slotguard.' + m)\n"
+            "bad = [m for m in ('torch', 'matplotlib') if m in sys.modules]\n"
+            "assert not bad, bad\n"
+            "print('OK')\n")
+    p = _py(code, tmp_path)
+    assert p.returncode == 0 and "OK" in p.stdout, p.stderr[-2000:]
 
 
 def test_gpu_commands_without_torch_exit_3(tmp_path):

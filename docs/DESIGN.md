@@ -1052,10 +1052,25 @@ Chunk arrays (one entry per AI chunk), names prefixed `c_`:
 n_drop, n_episodes, miss_rate, miss_ci_lo, miss_ci_hi, n_miss_nostall, n_miss_tight, resp_p50, resp_p99,
 resp_p999, resp_p9999, resp_max, jit_p9999, jit_max, xg_p50, xg_p99, ai_work_per_s, ai_norm,
 ai_vs_ceiling, n_chunks, n_overrun, bound_us, n_bound_viol, n_bound_episodes, tightness, n_exceed_c,
-n_exceed_j, backoffs, c_hat_us, j_hat_us, temp_start, temp_end, mem_peak_mb, stalls, valid`.
+n_exceed_j, backoffs, c_hat_us, j_hat_us, temp_start, temp_end, mem_peak_mb, stalls, valid`, then the
+later columns of `analysis.SUMMARY_COLUMNS`, ending with four reported-only columns:
+`n_miss_tight_nostall` (misses at `D'` not stall-flagged), `n_overrun_cross` (overrunning chunks of
+`n_overrun` that ran past the next release), `overrun_excess_max_us` (largest duration above
+`W_hat`) and `chunk_p50_us` (median AI chunk duration). C-iii counts `n_overrun` only.
 
 `valid` is 1 if the block ran to completion without an exception, peak memory stayed under the cap and
-the tenant's `verify()` passed.
+the tenant's `verify()` passed. A `naive_xproc` block is valid iff its child was alive when it was
+stopped and reported at least one completed chunk. The child writes a JSON line with its completed
+chunks once a second and a final line, flushed before any synchronize, on SIGTERM / SIGINT or when
+its parent has gone; the parent reads lines for up to 20 s, keeps the last one, keeps the child's
+stderr and stores how the stop went in `xproc_stop` (`final`, `progress`, `no_report`,
+`exited_early`, also on the block line).
+
+`RESULTS.md` (`report.py`, also `slotguard report`): one page per run built only from the run's own
+files: setup, interference table (claim A), the `prio` line and the chunk sweep with the largest rung
+without a miss at `D` and at `D'` (claim B), one row per `beta` plus `static` and the soak rows with
+the computed floor, reserve, ceiling, static-reservation and C-iii audit lines (claim C), scope, and
+one row per block.
 
 Plots (`plots.py`, matplotlib, deadlines `D` and `D'` drawn as reference lines where relevant):
 
@@ -1069,6 +1084,9 @@ Plots (`plots.py`, matplotlib, deadlines `D` and `D'` drawn as reference lines w
 4. `pareto.png`: miss rate (log, with the platform-floor band) vs normalised AI throughput, all modes.
 5. `bound.png`: per `beta`, the analytic bound, measured max and p99.99 response, `D`, and normalised AI
    throughput with its ceiling on a second axis; `static_tdm` shown as a marker at `beta = 0`.
+6. `tradeoff.png`: normalised AI throughput vs p99.9 response (log) for every chunk rung and every
+   `beta` (each with a tick at its bound), single markers for `naive`, `prio`, `naive_xproc`,
+   `static_tdm`; `D`, `D'` and the `alone` p99.9 as lines.
 
 ### 6.3 Pass/fail criteria
 
@@ -1079,9 +1097,11 @@ assumed.
 **Preconditions** per session: the platform-floor test of section 4.7; in the `alone` blocks, the drift
 between blocks of the p50 and of the p99 of `X - G` both `<= analysis.xg_spread_us` (50 us; the level and
 the within-block spread of `X - G` are reported, not judged, section 4.3); disturbance rate
-`eps_C <= eps_target`; the calibration checks `C_hat <= T` and `C_hat + J_hat <= D` hold; all blocks
-used are `valid`. Otherwise the session is
-INCONCLUSIVE.
+`eps_C <= eps_target`; the calibration checks `C_hat <= T` and `C_hat + J_hat <= D` hold; every
+`alone`, `ai_alone`, `static_tdm`, `slotguard` and `slotguard_auto` block is `valid`. Otherwise the
+session is INCONCLUSIVE. An invalid baseline block (`naive`, `naive_xproc`, `prio`, `chunk`,
+`chunk_prio`) does not void the session: it is excluded from every statistic and listed under
+`excluded`.
 
 Let `p0` be the pooled `alone` miss rate of the session (all `alone` blocks and the `alone` soak) and
 `e0` its episode count over `n0` slots.
@@ -1111,7 +1131,10 @@ count for claim C.
   and "contention-dominated" if it does not; the write-up must use the wording that matches.
 - If A-i holds only at `D'`, the result is "interference reproduced only at a tight deadline", with the
   numbers, and the README says that sharing did not break a 10x-slack deadline on this machine.
-- FAIL if A-i holds nowhere; the README then says the headline problem was not reproduced here.
+- FAIL if A-i holds nowhere and `naive` was evaluated; the README then says the headline problem was
+  not reproduced here. A location (`naive` in-process, `naive_xproc` cross-process) without a valid
+  block is "not evaluated" (`not_evaluated`, with the reason), not "does not hold"; with no evaluated
+  location the result is INCONCLUSIVE. Claim B without a valid `prio` block is INCONCLUSIVE.
 
 **Claim B (the existing knob is insufficient alone).**
 
@@ -1147,10 +1170,15 @@ each tenant.
 - C-iv (dynamic vs static): normalised AI throughput of `slotguard-b0` is higher than that of
   `static_tdm` with non-overlapping ranges over the repetitions, under pattern `U` or under pattern
   `DDDDU`. Both ratios are reported, with the ratio to the ceiling. If it holds under neither, the
-  write-up says that dynamic admission bought nothing measurable here.
+  write-up says that dynamic admission bought nothing measurable here. A pattern whose `static_tdm`
+  blocks admitted no AI work at all is `degenerate` (no ratio); if every compared pattern is
+  degenerate, C-iv is `degenerate`, which counts as held for the PASS of claim C but is not evidence
+  for the dynamic rule: the wording says so, and the gap, the smallest `W_hat` and the share
+  `max(0, gap) / T` are reported.
 - C-v (sanity): the tenant reaches >= 5 % normalised throughput, unless the feasibility check said the
   smallest rung exceeds the gap, in which case the starvation is reported as a finding.
-- PASS if C-i to C-iv hold for `matmul`, and C-i to C-iii for every other tenant that was run.
+- PASS if C-i to C-iv hold (C-iv `PASS` or `degenerate`) for `matmul`, and C-i to C-iii for every
+  other tenant that was run.
 - Secondary, reported separately: the same checks for `beta > 0` from the regular blocks (180 000 slots
   per setting; the soak only with `--soak-bmax`). A failure there with a pass at `beta = 0` is an
   informative result about assumption A3, not a failure of the claim.
@@ -1185,9 +1213,11 @@ slotguard/
     calibrate.py               preset selection, disturbance rule, two-stage bounds        ~150
     experiment.py              condition matrix, block runner, demo, npz/CSV writing       ~210
     analysis.py                statistics, episodes, bound check, claims                   ~220   (no torch import)
-    plots.py                   five figures                                                ~150
+    plots.py                   six figures                                                 ~200
+    report.py                  RESULTS.md from a run's own files                           ~300   (no torch, no matplotlib)
     cli.py                     argparse entry point                                        ~100
-    xproc.py                   free-running tenant in a child process (naive_xproc)        ~50
+    xproc.py                   free-running tenant in a child process (naive_xproc),       ~100
+                               progress and final JSON lines
     greenctx.py                OPTIONAL: ctypes probe and effectiveness test (M4)          ~120
   tests/
     test_policy.py  test_dispatcher_sim.py  test_guarantee.py  test_clockstate.py
@@ -1239,7 +1269,9 @@ slotguard run        [--config C] --tenant T [--modes ...] [--reps N] [--no-soak
                      [--soak-bmax] [--calib FILE] [--keepalive] [--out runs/]
 slotguard analyze    RUN [RUN ...] [--out DIR]               summary.csv and claims.json per run;
                                                              combined claims.json in DIR if several
-slotguard plot       RUN [RUN ...]
+slotguard plot       RUN [RUN ...] [--out DIR]               the six figures per run
+slotguard report     RUN [RUN ...] [--out FILE]              RESULTS.md (one run: RUN/RESULTS.md;
+                                                             several runs need --out, one section each)
 slotguard sim        [--config C] [--out runs/]              CPU-only, simulated backend
 ```
 
@@ -1255,7 +1287,8 @@ recalibrate). Every run prints `keep-alive: ON (free-running filler)` or `keep-a
 first block, and with keep-alive every per-block line ends its counts with `fillers=<n>`.
 
 `run` and `demo` calibrate first (stored in the run directory) unless `--calib FILE` is given. `demo`
-uses the short calibration. `run` calls `analyze` and `plot` on its own output at the end. Exit code of
+uses the short calibration. `run` calls `analyze`, `plot` and `report` on its own output at the end
+(a failure of a figure or of the report is printed and never fails the run). Exit code of
 `analyze` is 0 unless the files are malformed; claim outcomes are data, not errors.
 
 `probe` (module `probe.py`) writes `capabilities.json` and prints one line per check:
@@ -1491,7 +1524,7 @@ one.
 | 1. Probe | `slotguard probe` | 3 min 30 s | `capabilities.json`; one line per check P1 to P10; the P10 `decision:` line says whether to calibrate and run with `--keepalive` (decision `keepalive`) | P1, P3 (whole slot) or P4 fails, or P7 fails (no preset meets the guarantee conditions at any timing). P7 WARN is not a stop: calibration relaxes the timing by itself |
 | 2. Calibrate | `slotguard calibrate --tenant matmul` (`--keepalive` when P10 says `keepalive`) | 3 min | `calib.json`: chosen RAN preset, `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, the feasibility line | calibration infeasible (no preset meets the guarantee conditions at any timing; the message lists the service-time percentiles), or a failed check (fix the environment, retry) |
 | 3. Demo | `slotguard demo` (`--keepalive` when P10 says `keepalive`) | under 10 min | `runs/<id>/plots/demo.png`: response-time CCDF, miss rates and AI throughput for `alone`, `naive`, `naive_xproc`, `prio`, `chunk`, `static_tdm`, `slotguard-b0`, from 10 s blocks | neither `naive` nor `naive_xproc` separates from `alone` in the CCDF: stop and rethink (section 7.7, step 3) |
-| 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, all five plots | session INCONCLUSIVE: fix the environment and repeat |
+| 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, all six plots, `RESULTS.md` | session INCONCLUSIVE: fix the environment and repeat |
 | 5. Other tenants | `slotguard run --tenant mlp`, `slotguard run --tenant memcpy` | about 50 min each | Per-tenant results | as stage 4 |
 | 6. Combine | `slotguard analyze runs/A runs/B runs/C --out runs/combined` then `slotguard plot ...` | 1 min | Combined `claims.json` and the figures for the README | |
 | 7. OPTIONAL | `--soak-bmax`, `--soak-min 60`, E7, `chunk_prio`, `probe --greenctx` | as needed | Secondary results | |

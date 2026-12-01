@@ -98,7 +98,8 @@ def test_sim_writes_everything(sim_run):
         m = load_block(path).meta
         assert m["simulated"] is True and m["cond_id"] == b["cond_id"]
     assert len(rows) - 1 == len(meta["blocks"]) == 19
-    for p in ("demo.png", "timeline.png", "hol_slope.png", "pareto.png", "bound.png"):
+    for p in ("demo.png", "timeline.png", "hol_slope.png", "pareto.png", "bound.png",
+              "tradeoff.png"):
         assert os.path.getsize(os.path.join(rd, "plots", p)) > 1000
 
 
@@ -185,7 +186,7 @@ def test_naive_xproc_is_not_wrapped_by_the_keepalive_filler(cfg, tmp_path, monke
     c.platform.keepalive.enabled = True
     s = ex.make_session(c, "matmul", "sim")
     monkeypatch.setattr(ex, "start_xproc", lambda *a, **k: object())
-    monkeypatch.setattr(ex, "stop_xproc", lambda child: {"work_units": 1.0, "elapsed_s": 1.0})
+    monkeypatch.setattr(ex, "stop_xproc", lambda child: _stop("final"))
     monkeypatch.setattr(ex, "kill_xproc", lambda child: None)
     ka = {"enabled": True, "mode": "free", "size": 512, "min_interval_us": 0.0,
           "w_hat_us": 100.0, "l_hat_us": 25.0, "w_p50_us": 80.0}
@@ -240,3 +241,48 @@ def test_blocks_with_drops_carry_and_print_their_diagnosis(cfg, tmp_path, capsys
         assert lines[i + 1] == "    drops: " + d["summary"]
     i = next(i for i, ln in enumerate(lines) if ln.startswith("[") and " naive " in ln)
     assert lines[i + 1].startswith("[") or not lines[i + 1].startswith("    ")
+
+
+def _stop(outcome, chunks=5):
+    res = {"chunks": chunks, "elapsed_s": 1.0, "work_units": 1.0, "rung": 2048,
+           "final": outcome == "final"}
+    return {"result": None if outcome == "no_report" else res, "outcome": outcome,
+            "alive_at_stop": outcome != "exited_early",
+            "returncode": 1 if outcome == "exited_early" else -15, "killed": False,
+            "stop_s": 0.1, "n_lines": 0 if outcome == "no_report" else 1,
+            "stderr_tail": "Traceback ...\nRuntimeError: CUDA error: out of memory\n"
+            if outcome == "exited_early" else ""}
+
+
+@pytest.mark.parametrize("outcome,valid,reason", [
+    ("final", True, None), ("progress", True, None),
+    ("exited_early", False, "xproc child exited during the block (return code 1): Traceback"),
+    ("no_report", False, "xproc child completed no chunk"),
+], ids=["final", "progress", "exited_early", "no_report"])
+def test_naive_xproc_block_validity_follows_the_stop(cfg, tmp_path, monkeypatch, outcome, valid,
+                                                     reason):
+    from slotguard import experiment as ex
+    from slotguard.experiment import _block_line
+    c = ex.sim_config(cfg)
+    s = ex.make_session(c, "matmul", "sim")
+    monkeypatch.setattr(ex, "start_xproc", lambda *a, **k: object())
+    monkeypatch.setattr(ex, "stop_xproc", lambda child: _stop(outcome))
+    monkeypatch.setattr(ex, "kill_xproc", lambda child: None)
+    calib = {"timing": {"period_us": 500.0, "deadline_us": 1500.0, "tight_deadline_us": 500.0},
+             "c_hat_us": 300.0, "j_hat_us": 60.0, "w_hat_us": [80.0] * 8}
+    cond = ex.Condition("naive_xproc", "naive_xproc", rung=2048, rung_idx=7)
+    meta = ex.run_block_condition(s, calib, cond, 0, str(tmp_path), seconds=0.2, order=0)
+    assert meta["valid"] is valid
+    if reason:
+        assert meta["invalid_reason"].startswith(reason)
+    else:
+        assert meta["invalid_reason"] is None
+    blk = load_block(str(tmp_path / "naive_xproc_rep0.npz"))
+    assert blk.meta["xproc_stop"]["outcome"] == outcome and "result" not in blk.meta["xproc_stop"]
+    assert blk.meta["xproc"] == _stop(outcome)["result"]
+    pb = ex.PlannedBlock(0, cond, 0, None, 0.2, "naive_xproc_rep0.npz")
+    line = _block_line(pb, meta, str(tmp_path / "naive_xproc_rep0.npz"))
+    assert f" xproc={outcome} " in line and " miss_tight=" in line and "stop=" not in line
+    meta["xproc_stop"]["stop_s"] = 7.25
+    assert " xproc=" + outcome + " stop=7.2s " in _block_line(
+        pb, meta, str(tmp_path / "naive_xproc_rep0.npz"))

@@ -24,8 +24,12 @@ SUMMARY_COLUMNS: list[str] = [
     "n_overrun", "bound_us", "n_bound_viol", "n_bound_episodes", "tightness", "n_exceed_c",
     "n_exceed_j", "backoffs", "c_hat_us", "j_hat_us", "temp_start", "temp_end", "mem_peak_mb",
     "stalls", "valid", "g_p50", "g_first", "g_last", "det_unc_p99", "keepalive", "n_keepalive",
-    "n_ka_overrun", "clk_sm_start", "clk_sm_end", "n_overrun_stall",
+    "n_ka_overrun", "clk_sm_start", "clk_sm_end", "n_overrun_stall", "n_miss_tight_nostall",
+    "n_overrun_cross", "overrun_excess_max_us", "chunk_p50_us",
 ]
+# Baseline modes: an invalid block of one of them is excluded from the statistics and listed;
+# an invalid block of any other mode (floor, normalisation, system under test) voids the session.
+BASELINE_MODES = ("naive", "naive_xproc", "prio", "chunk", "chunk_prio")
 
 SLOT_ARRAYS = {"s_level": np.int8, "s_release_ns": np.int64, "s_submit_start_ns": np.int64,
                "s_submit_done_ns": np.int64, "s_done_ns": np.int64, "s_gpu_span_us": np.float32,
@@ -292,6 +296,7 @@ def summarize_block(block: Block, ref: dict) -> dict:
         row[k] = _fmt(m.get(k))
     row["soak"] = int(bool(m.get("soak")))
     row["valid"] = int(bool(m.get("valid")))
+    row["_invalid_reason"] = m.get("invalid_reason")
     row["_bracket"] = m.get("bracket")
     row["_order"] = m.get("order", 0)
     bound = m.get("bound_us")
@@ -304,6 +309,7 @@ def summarize_block(block: Block, ref: dict) -> dict:
         Rm, Jm, Sm = d.R[ms], d.J[ms], d.S[ms]
         miss, mt, st = d.miss[ms], d.miss_tight[ms], d.stall[ms]
         ao = a["s_ai_out"][ms] == 1
+        row["_n_stall_flagged"] = int(st.sum())
         row.update(n_slots=n, n_miss=int(miss.sum()), n_drop=int(a["s_dropped"][ms].sum()),
                    n_episodes=episodes(miss, gap), n_miss_nostall=int((miss & ~st).sum()),
                    n_miss_tight=int(mt.sum()))
@@ -328,6 +334,7 @@ def summarize_block(block: Block, ref: dict) -> dict:
         for name, flags in (("D", miss), ("Dt", mt)):
             ev[name] = {"n": int(flags.sum()), "ep": episodes(flags, gap),
                         "n_ns": int((flags & ok).sum()), "ep_ns": episodes(flags & ok, gap)}
+        row["n_miss_tight_nostall"] = ev["Dt"]["n_ns"]
         if c_hat is not None and j_hat is not None:
             fl = Rm > float(c_hat) + float(j_hat)
             ev["flag"] = {"n": int(fl.sum()), "ep": episodes(fl, gap),
@@ -386,11 +393,17 @@ def summarize_block(block: Block, ref: dict) -> dict:
     over_any = fin & (dur > wc)
     over = over_any & ~cst
     row["n_overrun"] = int((over & tc).sum())
+    # reported only (C-iii counts n_overrun): an overrun that ended before the next release
+    # delayed nothing; the excess is the largest duration above W_hat
+    oc = over & tc
+    row["n_overrun_cross"] = int((oc & (a["c_done_ns"] > a["c_next_release_ns"])).sum())
+    row["overrun_excess_max_us"] = float((dur - wc)[oc].max()) if oc.any() else ""
     row["n_overrun_stall"] = int((over_any & cst & tc).sum())
     row["n_keepalive"] = int(filler.sum())
     row["n_ka_overrun"] = int((over & filler).sum())
     done = (a["c_done_ns"] >= 0) & tc
     row["_median_chunk_us"] = float(np.median(dur[done])) if done.any() else float("nan")
+    row["chunk_p50_us"] = row["_median_chunk_us"] if done.any() else ""
     return row
 
 
@@ -530,6 +543,8 @@ def _rows(s: SessionData, mode=None, cond=None, soak=None, pattern="U", valid_on
             continue
         if pattern is not None and (r.get("pattern") or "U") != pattern:
             continue
+        if valid_only and not r.get("valid", 1):
+            continue
         out.append(r)
     return out
 
@@ -587,11 +602,17 @@ def session_status(s: SessionData) -> dict:
                        ("bound_le_deadline", "C_hat + J_hat > D")):
         if (s.calib.get("checks") or {}).get(name) is False:
             reasons.append(f"calibration check failed: {text}")
-    bad = [r["cond_id"] for r in s.rows if not r.get("valid")]
+    invalid = [r for r in s.rows if not r.get("valid", 1)]
+    bad = [r["cond_id"] for r in invalid if r.get("mode") not in BASELINE_MODES]
     if bad:
         reasons.append(f"invalid blocks: {', '.join(sorted(set(bad)))}")
+    # an invalid baseline block is left out of every statistic (_rows) and listed here
+    excluded = [{"cond_id": r.get("cond_id"), "rep": r.get("rep"),
+                 "reason": r.get("_invalid_reason")}
+                for r in invalid if r.get("mode") in BASELINE_MODES]
     return {"run_id": s.run_id, "tenant": s.tenant, "status": "INCONCLUSIVE" if reasons else "OK",
-            "keepalive": keepalive_on(s.calib), "reasons": reasons, "p0": p0, "e0": e0,
+            "keepalive": keepalive_on(s.calib), "reasons": reasons, "excluded": excluded,
+            "p0": p0, "e0": e0,
             "e0_nostall": e0_ns, "n0": n0, "eps_c": eps_c, "xg_p99": xg_p99,
             "xg_p50": xg_p50, "xg_spread": xg_spread, "xg_drift": xg_drift,
             "xg_drift99": xg_drift99, "xg_limit": lim}
@@ -693,21 +714,36 @@ def _c_tenant(s: SessionData, key: str, d_eval_us) -> dict:
     soak_f = _rows(s, mode="alone", soak=True)
     res = _c_checks(s, beta0 + soak_c, floor + soak_f, key, soak_c, soak_f)
     # C-iv dynamic vs static
-    ratios = {}
+    # A pattern whose static blocks admitted no AI work at all is degenerate: "dynamic beats
+    # static" is then trivially true and is not evidence for the dynamic rule.
+    ratios: dict = {}
     civ = None
+    n_cmp = n_deg = 0
     for pat in ("U", s.calib.get("_variable_pattern") or "DDDDU"):
         dyn = _norms([r for r in _rows(s, mode="slotguard", soak=False, pattern=pat)
                       if float(r.get("beta_us") or 0) == 0])
         sta = _norms(_rows(s, mode="static_tdm", soak=False, pattern=pat))
         if dyn and sta:
-            ratios[pat] = {"slotguard": dyn, "static": sta,
-                           "ratio": (np.mean(dyn) / np.mean(sta)) if np.mean(sta) > 0 else None}
+            n_cmp += 1
+            deg = all(v <= 0 for v in sta)
+            ratios[pat] = {"slotguard": dyn, "static": sta, "degenerate": deg,
+                           "ratio": (np.mean(dyn) / np.mean(sta))
+                           if (not deg and np.mean(sta) > 0) else None}
+            if deg:
+                n_deg += 1
+                continue
             held = min(dyn) > max(sta)
             civ = "PASS" if held or civ == "PASS" else "FAIL"
+    if civ != "PASS" and n_cmp and n_deg == n_cmp:
+        civ = "degenerate"
     res["C-iv"] = civ or "n/a"
+    gap, ws = s.calib.get("gap_us"), s.calib.get("w_hat_us") or []
+    per = (s.calib.get("timing") or {}).get("period_us")
+    ratios["static"] = {"gap_us": gap, "w_hat_min_us": min(ws) if ws else None,
+                        "share_limit": (max(0.0, float(gap)) / float(per))
+                        if (gap is not None and per) else None}
     res["C-iv_numbers"] = ratios
     norm = _norms(beta0)
-    gap, ws = s.calib.get("gap_us"), s.calib.get("w_hat_us") or []
     starved = gap is not None and ws and min(ws) > gap
     if norm and float(np.mean(norm)) >= 0.05:
         res["C-v"] = "PASS"
@@ -759,18 +795,29 @@ def evaluate_claims(sessions: list[SessionData]) -> dict:
             if s.tenant != "matmul":
                 ai[f"{s.tenant}:naive@D"] = _a_i(s, "naive", "D")
                 ai[f"{s.tenant}:naive@Dt"] = _a_i(s, "naive", "Dt")
-        where = [w for m, w in (("naive", "in-process"), ("naive_xproc", "cross-process"))
-                 if ai[f"{m}@D"]["holds"]]
-        tight = [w for m, w in (("naive", "in-process"), ("naive_xproc", "cross-process"))
-                 if ai[f"{m}@Dt"]["holds"]]
+        # a location without a valid block is not evaluated (not "does not hold"); it is
+        # listed when its blocks existed but were all invalid
+        locs = (("naive", "in-process"), ("naive_xproc", "cross-process"))
+        evaluated, not_eval = [], []
+        for m, w in locs:
+            if _rows(mm, mode=m, soak=False):
+                evaluated.append(w)
+                continue
+            planned = _rows(mm, mode=m, soak=False, valid_only=False)
+            if planned:
+                why = sorted({str(r.get("_invalid_reason") or "invalid") for r in planned})
+                not_eval.append({"where": w, "mode": m, "reason": "; ".join(why)})
+        where = [w for m, w in locs if w in evaluated and ai[f"{m}@D"]["holds"]]
+        tight = [w for m, w in locs if w in evaluated and ai[f"{m}@Dt"]["holds"]]
         a2 = _a_ii(mm)
-        A.update(numbers={"A-i": ai, "A-ii": a2}, attribution=a2["attribution"])
+        A.update(numbers={"A-i": ai, "A-ii": a2}, attribution=a2["attribution"],
+                 evaluated=evaluated, not_evaluated=not_eval)
         if where:
             A.update(result="PASS", where=where)
         elif tight:
             A.update(result="PASS_TIGHT_ONLY", where=tight,
                      note="interference reproduced only at a tight deadline")
-        else:
+        elif "in-process" in evaluated:
             A["result"] = "FAIL"
     # ---- D_eval
     d_eval, key = None, "flag"
@@ -787,7 +834,8 @@ def evaluate_claims(sessions: list[SessionData]) -> dict:
     # ---- claim B
     B: dict = {"result": "INCONCLUSIVE", "knob": "stream priorities (as PyTorch exposes them)",
                "per_tenant": {}, "numbers": {}}
-    if A["result"] in ("PASS", "PASS_TIGHT_ONLY") and A["where"] == ["cross-process"]:
+    if (A["result"] in ("PASS", "PASS_TIGHT_ONLY") and A["where"] == ["cross-process"]
+            and "in-process" in A.get("evaluated", [])):
         B["result"] = "NOT_APPLICABLE"
         B["note"] = "stream priorities do not act across processes"
     elif ok:
@@ -821,7 +869,7 @@ def evaluate_claims(sessions: list[SessionData]) -> dict:
     def passed(r, full):
         base = (r["C-i"].startswith("PASS") and r["C-ii"].startswith("PASS")
                 and r["C-iii"] == "PASS")
-        return base and (r["C-iv"] == "PASS" if full else True)
+        return base and (r["C-iv"] in ("PASS", "degenerate") if full else True)
 
     if C["per_tenant"]:
         all_ok = all(passed(r, t == "matmul") for t, r in C["per_tenant"].items())
@@ -842,6 +890,11 @@ def evaluate_claims(sessions: list[SessionData]) -> dict:
                         f"assumption audit in {n_total} slots, {where}")
     else:
         C["wording"] = "claim C could not be evaluated (see sessions and reasons)"
+    if C["result"] in ("PASS", "FAIL") and any(r.get("C-iv") == "degenerate"
+                                               for r in C["per_tenant"].values()):
+        C["wording"] += ("; the static worst-case reservation admits no AI work here (gap < "
+                         "smallest W_hat), so the comparison with it is degenerate and is not "
+                         "evidence for the dynamic rule")
     out["claims"] = {"A": A, "B": B, "C": C}
     return _jsonable(out)
 
@@ -906,6 +959,11 @@ def analyze(run_dirs: list[str], out_dir: str | None) -> dict:
     return combined
 
 
+def _not_evaluated(a: dict) -> str:
+    ne = a.get("not_evaluated") or []
+    return (" not evaluated: " + ", ".join(x["where"] for x in ne)) if ne else ""
+
+
 def result_lines(claims: dict) -> list[str]:
     c = claims["claims"]
     tag = " [SIMULATED]" if claims.get("simulated") else (" [demo, not valid for claims]"
@@ -913,12 +971,18 @@ def result_lines(claims: dict) -> list[str]:
     lines = ["sessions: " + ", ".join(f"{s['tenant']}={s['status']}" for s in claims["sessions"]),
              f"D_eval: {claims['d_eval_us']} ({claims['d_eval_reason']})",
              f"claim A: {c['A']['result']} where={c['A']['where']} "
-             f"attribution={c['A']['attribution']}{tag}",
+             f"attribution={c['A']['attribution']}{_not_evaluated(c['A'])}{tag}",
              f"claim B: {c['B']['result']}{tag}",
              f"claim C: {c['C']['result']}: {c['C']['wording']}{tag}"]
     for s in claims["sessions"]:
+        ex = s.get("excluded") or []
+        if ex:
+            lines.insert(1, f"  {s['tenant']}: excluded invalid baseline blocks: " + ", ".join(
+                f"{e['cond_id']} rep{e['rep']} ({str(e.get('reason') or '')[:120]})"
+                for e in ex))
         if s["status"] != "OK":
             lines.insert(1, f"  {s['tenant']} INCONCLUSIVE because: " + "; ".join(s["reasons"]))
+    for s in claims["sessions"]:
         if s.get("xg_spread") is not None:
             lines.append(f"  X - G in alone blocks [{s['tenant']}]: offset p50 {s['xg_p50']:.1f} "
                          f"us and spread (p99 - p50) {s['xg_spread']:.1f} us (reported only: "

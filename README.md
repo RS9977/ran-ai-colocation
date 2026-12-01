@@ -96,7 +96,13 @@ What is dynamic: the chunk size is chosen at every decision from the time actual
 scheduler uses slots that finish early and lighter slots in a variable-load pattern. The baseline
 `static_tdm` is a classical time-division reservation with the same bound: one fixed chunk per slot
 at a fixed offset, sized for the worst-case slot. (A static table that was *given* the light/heavy
-pattern would recover part of the difference; the dynamic rule needs no such knowledge.)
+pattern would recover part of the difference; the dynamic rule needs no such knowledge.) When the
+worst-case slot bound leaves no room for even the smallest chunk (gap `T - C_hat - J_hat - guard`
+below the smallest `W_hat`), the static reservation admits no AI work at all; check C-iv is then
+labelled `degenerate` (not counted as evidence for the dynamic rule, and not a failure of claim C),
+and `RESULTS.md` prints the gap, the smallest `W_hat` and the share `max(0, gap) / T` of the period
+a static reservation could use at best. The fixed-knob competitor to compare with is then the
+largest chunk size of the chunk sweep that has no miss, which `RESULTS.md` prints per deadline.
 
 ## Results
 
@@ -133,9 +139,9 @@ no browser video. Do not go past a red stop condition.
 | 1. Probe | `slotguard probe` | 3 min 30 s (P10 alone about 1 min 30 s) | `capabilities.json`; one line per check P1 to P10, then the P10 `decision:` line (is the slot slower on the GPU side when the GPU idles between slots, and does the keep-alive fix it) | P1, P3 (whole slot) or P4 fails, P7 fails (no RAN preset meets the guarantee conditions at any timing), or P10 fails (completion detection artefact). P7 WARN and P10 WARN are not stops |
 | 2. Calibrate | `slotguard calibrate --tenant matmul` (add `--keepalive` when P10 says `keepalive`) | 3 to 10 min | `calib.json`: RAN preset and timing (presets are tried smallest first; relaxed to `T = 1 ms`, `D = 3 ms`, then `T = 2 ms`, `D = 6 ms`, if none meets the guarantee conditions), `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, feasibility line | calibration infeasible (the message lists the service-time percentiles per preset and timing), or a failed check |
 | 3. Demo | `slotguard demo` (with `--keepalive` when P10 says `keepalive`; a run uses the keep-alive setting of its calibration) | under 10 min | `runs/<id>/plots/demo.png` for `alone`, `naive`, `naive_xproc`, `prio`, `chunk`, `static_tdm`, `slotguard-b0` from 10 s blocks | neither `naive` nor `naive_xproc` separates from `alone`: stop and rethink |
-| 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, five plots | session INCONCLUSIVE: fix the environment and repeat |
+| 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, six plots, `RESULTS.md` | session INCONCLUSIVE: fix the environment and repeat |
 | 5. Other tenants | `slotguard run --tenant mlp`, `slotguard run --tenant memcpy` | about 50 min each | Per-tenant results | as stage 4 |
-| 6. Combine | `slotguard analyze runs/A runs/B runs/C --out runs/combined`, then `slotguard plot runs/A runs/B runs/C --out runs/combined` | 1 min | Combined `claims.json` and figures | |
+| 6. Combine | `slotguard analyze runs/A runs/B runs/C --out runs/combined`, then `slotguard plot runs/A runs/B runs/C --out runs/combined` and `slotguard report runs/A runs/B runs/C --out runs/combined/RESULTS.md` | 1 min | Combined `claims.json`, figures, one `RESULTS.md` with one section per run | |
 | 7. Optional | `--soak-bmax`, `--soak-min 60`, `slotguard_auto`, `chunk_prio`, `probe --greenctx` | as needed | Secondary results | |
 
 After stage 1, `python -m pytest -m gpu` runs the GPU smoke tests (about 8 min: they include a full
@@ -147,7 +153,13 @@ disturbance; the printed diagnostics say where the time went" and `failed` means
 filler issued while a slot was outstanding, a launched slot that never finished, more than 5 % of
 the slots dropped, no filler run). Every GPU command accepts
 `--dry-run`, which prints the resolved configuration, the ordered block list and the estimated wall
-time without touching CUDA. Exit codes: 0 success, 2 a blocking check failed, 3 CUDA not available,
+time without touching CUDA. Commands without a GPU: `slotguard analyze RUN [RUN ...] [--out DIR]`
+(`summary.csv`, `claims.json`), `slotguard plot RUN [RUN ...] [--out DIR]` (six figures),
+`slotguard report RUN [RUN ...] [--out FILE]` (`RESULTS.md`: one run without `--out` writes
+`RUN/RESULTS.md`; several runs need `--out` and give one section per run, no pooled statistics),
+`slotguard sim`. Every run (`demo`, `run`, `sim`) writes its `RESULTS.md` and
+`plots/tradeoff.png` after the last block; a failure there is printed and never fails the run.
+Exit codes: 0 success, 2 a blocking check failed, 3 CUDA not available,
 4 malformed input. `--debug` shows full tracebacks; it may be given before or after the command
 (`slotguard --debug probe` or `slotguard probe --debug`).
 
@@ -220,6 +232,24 @@ episode test alone cannot separate from the floor).
 - Platform floor: the RAN running alone, bracketing every repetition and in a 10-minute soak. A
   session is INCONCLUSIVE if the floor is too noisy. The scheduler's claim is "no worse than the floor,
   and zero when the floor is zero".
+- Invalid blocks: an invalid block of a baseline (`naive`, `naive_xproc`, `prio`, `chunk`,
+  `chunk_prio`) is excluded from every statistic and listed (`excluded` in `claims.json`, a line in
+  the output and in `RESULTS.md`); the part of a claim that needs it is "not evaluated" (claim A
+  without a valid block at one location is evaluated at the other; without any, or claim B without
+  a valid `prio` block, it is INCONCLUSIVE). An invalid `alone`, `ai_alone`, `static_tdm`,
+  `slotguard` or `slotguard_auto` block (floor, normalisation, system under test) still makes the
+  session INCONCLUSIVE. `summary.csv` keeps every block with its `valid` column.
+- Cross-process baseline: the `naive_xproc` child writes a JSON line with its completed chunks once
+  a second and a final line, flushed before any synchronize, when it is stopped (SIGTERM or
+  SIGINT) or finds its parent gone; the parent reads lines for up to 20 s after SIGTERM, keeps the
+  last one whatever happens afterwards, keeps the child's stderr, and records how the stop went
+  (`xproc=final | progress | no_report | exited_early` on the block line, `xproc_stop` in the block
+  file). The block is invalid only if the child exited during the block or completed no chunk.
+- Reported-only columns of `summary.csv` (no claim uses them): `n_miss_tight_nostall` (misses at
+  `D'` not stall-flagged), `n_overrun_cross` (of the overrunning chunks counted in `n_overrun`,
+  those that ran past the next release; an overrun that ended before it delayed nothing),
+  `overrun_excess_max_us` (largest duration above `W_hat`), `chunk_p50_us` (median AI chunk
+  duration). Check C-iii counts `n_overrun` only. Block lines show `miss_tight=` next to `miss=`.
 - Disturbance rule: every bound is a declared quantile of the measured samples (`calib.quantile`,
   default p99.9) times `1 + rho`. Samples above the quantile are platform disturbances by
   declaration; their rate is at most `1 - quantile` in calibration and is measured again in every

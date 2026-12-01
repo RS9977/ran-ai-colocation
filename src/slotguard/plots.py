@@ -1,4 +1,4 @@
-"""The five figures of DESIGN 6.2.
+"""The six figures of DESIGN 6.2.
 
 Imported only after the last block, never in a measuring process.
 """
@@ -290,9 +290,88 @@ def plot_bound(rd: _RunData, out):
     return _save(fig, os.path.join(out, "bound.png"))
 
 
+def plot_tradeoff(rd: _RunData, out):
+    """AI throughput against R p99.9 (pattern U, regular valid blocks): the chunk sweep, the
+    beta sweep with each beta's bound, and single markers for the other modes."""
+    def pts(mode, key=None):
+        by: dict = {}
+        for b, r in rd.blocks_of(mode=mode):
+            if not b.meta.get("valid"):
+                continue
+            k = b.meta.get(key) if key else b.meta.get("cond_id")
+            by.setdefault(k, []).append(r)
+        out_ = []
+        for k, rows in by.items():
+            x = _mean([_num(r["ai_norm"]) for r in rows])
+            ys = [_num(r["resp_p999"]) for r in rows]
+            ys = [v for v in ys if not np.isnan(v)]
+            if ys and np.isfinite(x):
+                out_.append((k, x, max(ys)))
+        return sorted(out_, key=lambda t: float(t[0]) if key else 0.0)
+
+    chunk = pts("chunk", "rung")
+    sg = pts("slotguard", "beta_us")
+    singles = [(m, pts(m)) for m in ("naive", "prio", "naive_xproc", "static_tdm")]
+    singles = [(m, p[0]) for m, p in singles if p]
+    allp = [p for p in chunk + sg] + [p for _, p in singles]
+    if not allp:
+        return None
+    c, j = rd.calib["c_hat_us"], rd.calib["j_hat_us"]
+    fin = [y for _, _, y in allp if np.isfinite(y)] + [c + float(b) + j for b, _, _ in sg]
+    T = rd.calib["timing"]
+    fin += [T["deadline_us"]]
+    top = 2.0 * max(fin)
+
+    def yv(y):
+        return y if np.isfinite(y) else top
+
+    def mk(y, m):
+        return m if np.isfinite(y) else "^"
+
+    fig, ax = plt.subplots(figsize=(7.5, 5.0))
+    if chunk:
+        col = MODE_COLORS["chunk"]
+        ax.plot([x for _, x, _ in chunk], [yv(y) for _, _, y in chunk], "-", color=col,
+                linewidth=1.5, label="chunk (rung)")
+        for k, x, y in chunk:
+            ax.plot(x, yv(y), mk(y, "o"), color=col, markersize=7)
+            ax.annotate(f"r{int(k)}", (x, yv(y)), textcoords="offset points", xytext=(4, 4),
+                        fontsize=7, color=INK)
+    if sg:
+        col = MODE_COLORS["slotguard"]
+        ax.plot([x for _, x, _ in sg], [yv(y) for _, _, y in sg], "-", color=col,
+                linewidth=1.5, label="slotguard (beta)")
+        for k, x, y in sg:
+            ax.plot(x, yv(y), mk(y, "s"), color=col, markersize=7)
+            bnd = c + float(k) + j
+            ax.plot([x, x], [yv(y), bnd], color=col, linewidth=0.6)
+            ax.plot([x - 0.012, x + 0.012], [bnd, bnd], color=col, linewidth=1.5)
+            ax.annotate(f"b{int(float(k))}", (x, yv(y)), textcoords="offset points",
+                        xytext=(4, -10), fontsize=7, color=INK)
+    for m, (_, x, y) in singles:
+        ax.plot(x, yv(y), mk(y, "D"), color=MODE_COLORS[m], markersize=8, linestyle="none",
+                label=m)
+    ax.axhline(T["deadline_us"], color=INK, linestyle="--", linewidth=1, label="D")
+    ax.axhline(T["tight_deadline_us"], color=INK, linestyle="-.", linewidth=1, label="D'")
+    alone = [_num(r["resp_p999"]) for b, r in rd.blocks_of(mode="alone")
+             if b.meta.get("valid")]
+    alone = [v for v in alone if np.isfinite(v)]
+    if alone:
+        ax.axhline(max(alone), color=MODE_COLORS["alone"], linestyle=":", linewidth=1,
+                   label="alone p99.9")
+    ax.set_yscale("log")
+    ax.set_xlabel("normalised AI throughput (mean over blocks)")
+    ax.set_ylabel("R p99.9 (us, max over blocks; triangle = inf)")
+    ax.legend(fontsize=7, frameon=False)
+    _style(ax)
+    ax.set_title(f"{rd.tenant}: AI throughput vs RAN p99.9 response{_suffix(rd.info)}",
+                 fontsize=10)
+    return _save(fig, os.path.join(out, "tradeoff.png"))
+
+
 FIGURES = (("demo.png", plot_demo), ("timeline.png", plot_timeline),
            ("hol_slope.png", plot_hol_slope), ("pareto.png", plot_pareto),
-           ("bound.png", plot_bound))
+           ("bound.png", plot_bound), ("tradeoff.png", plot_tradeoff))
 
 
 def plot_run(run_dir, out_dir=None) -> list[str]:

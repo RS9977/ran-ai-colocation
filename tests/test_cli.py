@@ -14,6 +14,7 @@ from slotguard.cli import build_parser, main
     ["run", "--tenant", "matmul", "--modes", "prio", "slotguard", "--reps", "2", "--no-soak",
      "--soak-min", "1", "--soak-bmax", "--calib", "c.json", "--out", "r", "--dry-run"],
     ["analyze", "a", "b", "--out", "d"], ["plot", "a", "--out", "d"], ["sim", "--out", "r"],
+    ["report", "a"], ["report", "a", "b", "--out", "x.md"],
     ["--debug", "calibrate", "--backend", "sim"],
     ["calibrate", "--backend", "sim", "--debug"], ["probe", "--debug", "--dry-run"],
     ["probe", "--config", "c.yaml", "--dry-run"],
@@ -110,7 +111,8 @@ def test_analyze_and_plot_on_copy_of_sim(tmp_path, capsys):
     assert main(["analyze", str(rd), str(rd), "--out", str(tmp_path / "comb")]) == 0
     assert (rd / "summary.csv").exists() and (tmp_path / "comb" / "claims.json").exists()
     assert main(["plot", str(rd)]) == 0
-    assert len(list((rd / "plots").glob("*.png"))) == 5
+    assert len(list((rd / "plots").glob("*.png"))) == 6
+    assert (rd / "plots" / "tradeoff.png").stat().st_size > 1000
 
 
 def test_keepalive_on_the_simulated_backend(tmp_path, monkeypatch, capsys):
@@ -189,3 +191,13 @@ def test_demo_keepalive_on_the_simulated_backend(tmp_path, capsys):
         # the baselines drop slots by design: diagnosed in the file, not printed
         assert (m["drop_diag"] is None) == (m["mode"] not in ("naive", "prio")), m["mode"]
     assert "drops:" not in out and "episode 1: slots" not in out
+
+
+def test_help_lists_the_report_command(capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["--help"])
+    assert e.value.code == 0
+    out = capsys.readouterr().out
+    assert "report" in out and "RESULTS.md" in out
+    a = build_parser().parse_args(["report", "r1", "--out", "f.md"])
+    assert a.runs == ["r1"] and a.out == "f.md"

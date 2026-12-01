@@ -16,7 +16,8 @@ LITERAL_COLUMNS = [
     "n_overrun", "bound_us", "n_bound_viol", "n_bound_episodes", "tightness", "n_exceed_c",
     "n_exceed_j", "backoffs", "c_hat_us", "j_hat_us", "temp_start", "temp_end", "mem_peak_mb",
     "stalls", "valid", "g_p50", "g_first", "g_last", "det_unc_p99", "keepalive", "n_keepalive",
-    "n_ka_overrun", "clk_sm_start", "clk_sm_end", "n_overrun_stall",
+    "n_ka_overrun", "clk_sm_start", "clk_sm_end", "n_overrun_stall", "n_miss_tight_nostall",
+    "n_overrun_cross", "overrun_excess_max_us", "chunk_p50_us",
 ]
 
 
@@ -476,3 +477,138 @@ def test_block_file_without_the_new_slot_arrays_loads(tmp_path):
     assert blk.arrays["c_stall"].dtype == np.int8 and (blk.arrays["c_stall"] == 0).all()
     assert blk.arrays["c_stall"].shape == blk.arrays["c_rung"].shape
     assert row["n_overrun"] == 1 and row["n_overrun_stall"] == 0
+
+
+
+def test_new_summary_columns_on_a_synthetic_block():
+    from slotguard.analysis import summarize_block
+    b = _summary_block()
+    row = summarize_block(b, {})
+    # rung 32 ran 80 us against W_hat 70 us and ended before the next release
+    assert row["n_overrun"] == 1 and row["n_overrun_cross"] == 0
+    assert row["overrun_excess_max_us"] == pytest.approx(10.0)
+    assert row["chunk_p50_us"] == 65.0 and row["n_miss_tight_nostall"] == row["n_miss_tight"]
+    b.arrays["c_next_release_ns"] = b.arrays["c_issue_ns"] + 60_000      # it now ran past it
+    row = summarize_block(b, {})
+    assert row["n_overrun"] == 1 and row["n_overrun_cross"] == 1
+    # a stall-flagged tight miss is not in n_miss_tight_nostall
+    b = _summary_block()
+    assert summarize_block(b, {})["n_miss_tight_nostall"] == 1   # slot 250: R 520 us > D'
+    b.arrays["s_cpu_stall"][250] = 1
+    row = summarize_block(b, {})
+    assert row["n_miss_tight"] == 1 and row["n_miss_tight_nostall"] == 0
+    # no overrun, no AI chunk: empty cells
+    b.arrays["c_rung"] = np.zeros(5, np.int32)
+    row = summarize_block(b, {})
+    assert row["overrun_excess_max_us"] == "" and row["chunk_p50_us"] == ""
+
+
+def _invalid(mode, cond=None, reps=(0, 1, 2), reason="xproc child completed no chunk", **kw):
+    """`session()` with the blocks of `mode` (cond_id `cond`) of the given reps made invalid."""
+    s = session(**kw)
+    for r in s.rows:
+        if r["mode"] == mode and (cond is None or r["cond_id"] == cond) and r["rep"] in reps \
+                and not r["soak"]:
+            r["valid"] = 0
+            r["_invalid_reason"] = reason
+    return s
+
+
+def _strip(c):
+    return {k: v for k, v in c.items() if k not in ("sessions",)}
+
+
+def test_invalid_cross_process_blocks_are_excluded_not_voiding():
+    s = _invalid("naive_xproc", xproc_miss=30000)
+    c = evaluate_claims([s])
+    st = c["sessions"][0]
+    assert st["status"] == "OK" and len(st["excluded"]) == 3
+    assert st["excluded"][0] == {"cond_id": "naive_xproc", "rep": 0,
+                                 "reason": "xproc child completed no chunk"}
+    A = c["claims"]["A"]
+    assert A["result"] == "PASS" and A["where"] == ["in-process"]
+    assert [x["where"] for x in A["not_evaluated"]] == ["cross-process"]
+    assert "no chunk" in A["not_evaluated"][0]["reason"]
+    ref = evaluate_claims([session()])
+    assert c["claims"]["B"] == ref["claims"]["B"] and c["claims"]["C"] == ref["claims"]["C"]
+    assert c["d_eval_us"] == ref["d_eval_us"]
+    from slotguard.analysis import result_lines
+    lines = result_lines(c)
+    assert lines[1].startswith("  matmul: excluded invalid baseline blocks: naive_xproc rep0 (")
+    assert "not evaluated: cross-process" in next(ln for ln in lines if ln.startswith("claim A"))
+    assert not any("excluded" in ln for ln in result_lines(ref))
+
+
+@pytest.mark.parametrize("mode,cond", [("slotguard", "slotguard-b0"), ("alone", None),
+                                       ("ai_alone", None), ("static_tdm", None)])
+def test_invalid_floor_or_system_blocks_still_void_the_session(mode, cond):
+    c = evaluate_claims([_invalid(mode, cond, reps=(1,), reason="tenant verify() failed")])
+    st = c["sessions"][0]
+    assert st["status"] == "INCONCLUSIVE" and st["excluded"] == []
+    assert any(r.startswith("invalid blocks: ") for r in st["reasons"])
+    assert c["claims"]["A"]["result"] == c["claims"]["C"]["result"] == "INCONCLUSIVE"
+
+
+def test_claim_a_by_evaluated_location():
+    # no valid in-process block, the cross-process one holds
+    c = evaluate_claims([_invalid("naive", xproc_miss=30000)])
+    A = c["claims"]["A"]
+    assert c["sessions"][0]["status"] == "OK"
+    assert A["result"] == "PASS" and A["where"] == ["cross-process"]
+    assert [x["where"] for x in A["not_evaluated"]] == ["in-process"]
+    assert c["claims"]["B"]["result"] != "NOT_APPLICABLE"
+    # neither location has a valid block: not evaluated, not FAIL
+    s = _invalid("naive", xproc_miss=30000)
+    for r in s.rows:
+        if r["mode"] == "naive_xproc":
+            r["valid"] = 0
+    A = evaluate_claims([s])["claims"]["A"]
+    assert A["result"] == "INCONCLUSIVE"
+    assert [x["where"] for x in A["not_evaluated"]] == ["in-process", "cross-process"]
+    # a location that was never planned is not listed
+    assert evaluate_claims([session()])["claims"]["A"]["not_evaluated"] == []
+
+
+def test_claim_b_without_a_valid_prio_block_is_inconclusive():
+    c = evaluate_claims([_invalid("prio", reason="peak memory 2000 MB above the cap")])
+    assert c["sessions"][0]["status"] == "OK"
+    assert c["claims"]["B"]["result"] == "INCONCLUSIVE"
+    assert c["claims"]["B"]["per_tenant"]["matmul"]["verdict"] == "undetermined"
+    assert c["claims"]["A"]["result"] == "PASS"
+
+
+def test_claim_a_on_the_valid_repetition_only():
+    # the invalid repetitions carry no misses; the valid one breaks the deadline
+    s = _invalid("naive", reps=(1,), naive_miss=30000)
+    for r in s.rows:
+        if r["mode"] == "naive" and r["rep"] == 1:
+            r["_ev"] = {k: {"n": 0, "ep": 0, "n_ns": 0, "ep_ns": 0} for k in ("D", "Dt", "flag")}
+    c = evaluate_claims([s])
+    ai = c["claims"]["A"]["numbers"]["A-i"]["naive@D"]
+    assert ai["reps"] == 2 and ai["holds"] is True and c["claims"]["A"]["result"] == "PASS"
+    assert c["sessions"][0]["excluded"] == [{"cond_id": "naive", "rep": 1,
+                                             "reason": "xproc child completed no chunk"}]
+
+
+def test_c_iv_degenerate_when_static_admitted_nothing():
+    c = evaluate_claims([session(static_norm=0.0)])
+    ct = c["claims"]["C"]["per_tenant"]["matmul"]
+    assert ct["C-iv"] == "degenerate"
+    num = ct["C-iv_numbers"]
+    assert num["U"]["degenerate"] is True and num["U"]["ratio"] is None
+    assert num["static"] == {"gap_us": 240.0, "w_hat_min_us": 60.0, "share_limit": 0.48}
+    assert c["claims"]["C"]["result"] == "PASS"
+    assert c["claims"]["C"]["wording"].endswith(
+        "; the static worst-case reservation admits no AI work here (gap < smallest W_hat), so "
+        "the comparison with it is degenerate and is not evidence for the dynamic rule")
+    # static admitted work and dynamic is above: PASS with a ratio, no appended wording
+    c = evaluate_claims([session(static_norm=0.3, sg_norm=0.45)])
+    ct = c["claims"]["C"]["per_tenant"]["matmul"]
+    assert ct["C-iv"] == "PASS" and ct["C-iv_numbers"]["U"]["ratio"] == pytest.approx(1.5)
+    assert ct["C-iv_numbers"]["U"]["degenerate"] is False
+    assert "degenerate" not in c["claims"]["C"]["wording"]
+    # a negative gap: the share is 0
+    s = session(static_norm=0.0)
+    s.calib["gap_us"] = -590.0
+    num = evaluate_claims([s])["claims"]["C"]["per_tenant"]["matmul"]["C-iv_numbers"]
+    assert num["static"]["share_limit"] == 0.0
