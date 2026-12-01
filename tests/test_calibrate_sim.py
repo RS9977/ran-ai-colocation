@@ -122,6 +122,9 @@ def test_infeasible_raises(cfg):
     assert "preset XXS" in msg and "preset XS" not in msg       # scan stopped at the smallest
     assert "T = 500 us" in msg and "T = 2000 us" in msg and "checklist" in msg
     assert "p99.9 of the service time" in msg and "calib.quantile" in msg
+    # the dropped slots of each RAN-alone block are diagnosed under its preset line
+    assert "\n      drops: T=500 us: " in msg and "\n      drops: T=2000 us: " in msg
+    assert "cause overload" in msg
 
 
 def test_timing_ladder():

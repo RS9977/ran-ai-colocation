@@ -587,6 +587,38 @@ def write_block(path: str, arrays: dict, meta: dict) -> None:
     np.savez_compressed(path, meta_json=np.array(json.dumps(meta)), **arrays)
 
 
+def drop_diag(log, ka_idx: int | None) -> dict:
+    """`analysis.block_diagnostics` of a block with dropped slots; never raises (a failure of the
+    diagnostics is recorded, the block is unaffected)."""
+    from .analysis import block_diagnostics
+    try:
+        return block_diagnostics(log, ka_idx=ka_idx)
+    except Exception as e:  # reported, never fatal
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+# Modes whose policy never issues AI work while a slot is outstanding (R1): a dropped slot there
+# is not caused by the design and is diagnosed in the output. The baselines (naive, naive_xproc,
+# prio, chunk, chunk_prio) drop slots by design; their diagnosis is kept in the block file only.
+DIAGNOSED_MODES = ("alone", "static_tdm", "slotguard", "slotguard_auto")
+
+
+def drop_lines(meta: dict, detailed: bool) -> list[str]:
+    """Lines printed under a block line: the full diagnosis (`detailed`) or its summary, for a
+    block of a `DIAGNOSED_MODES` mode with dropped slots outside the warm-up; nothing
+    otherwise."""
+    d = meta.get("drop_diag")
+    if not d or meta.get("mode") not in DIAGNOSED_MODES:
+        return []
+    if "error" in d:
+        return [f"    drops: diagnostics failed ({d['error']})"]
+    if d.get("n_dropped", 0) <= d.get("n_dropped_warmup", 0):
+        return []
+    if detailed and d.get("text"):
+        return ["    " + ln for ln in d["text"].splitlines()]
+    return [f"    drops: {d.get('summary')}"]
+
+
 def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, bracket=None,
                         run_id="", demo=False, file=None, xproc_cfg_path=None) -> dict:
     cfg = session.cfg
@@ -612,7 +644,7 @@ def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, b
         "completed": False, "chunk_log_full": False, "xproc": None,
         "n_slots_total": n_slots, "warmup_slots": warm,
         "keepalive": calib.get("keepalive") or {"enabled": False}, "clock_start": None,
-        "clock_end": None,
+        "clock_end": None, "drop_diag": None,
     }
     ka = meta["keepalive"] if meta["keepalive"].get("enabled") else None
     path = os.path.join(out_dir, file or f"{cond.cond_id}_rep{rep}.npz")
@@ -649,6 +681,8 @@ def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, b
             meta["xproc"] = stop_xproc(child)
             child = None
         arrays = _log_arrays(log, rungs)
+        if log.s_dropped.any():
+            meta["drop_diag"] = drop_diag(log, len(rungs) if ka else None)
         meta.update(session.env.after_block())
         ver = tenant.verify() if log.c_issue_ns.size or cond.mode == "naive_xproc" else {"ok": True}
         meta.update(stalls=log.n_stalls, backoffs=log.n_backoff, completed=log.completed,
@@ -848,6 +882,7 @@ def run_session(session, *, out_root, demo=False, modes=None, reps=None, no_soak
           f"{estimate_wall_time(plan, cfg) / 60:.1f} min" + (" of virtual time" if
                                                              session.simulated else ""))
     xcfg = config_path
+    n_detailed = 0
     try:
         for pb in plan:
             bm = run_block_condition(session, calib, pb.cond, pb.rep,
@@ -855,6 +890,10 @@ def run_session(session, *, out_root, demo=False, modes=None, reps=None, no_soak
                                      order=pb.order, bracket=pb.bracket, run_id=run_id, demo=demo,
                                      file=pb.file, xproc_cfg_path=xcfg)
             print(_block_line(pb, bm, os.path.join(run_dir, "blocks", pb.file)), flush=True)
+            dl = drop_lines(bm, n_detailed < 3)
+            if dl:
+                n_detailed += 1
+                print("\n".join(dl), flush=True)
     except KeyboardInterrupt:
         meta["interrupted"] = True
         print("interrupted: the blocks written so far stay valid; analysing the partial run")

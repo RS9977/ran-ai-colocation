@@ -710,6 +710,17 @@ the host resumed after a stall that step 1 already counted, so one stall is coun
 property is rule R0 of section 5.3 and is enforced here, by the depth test, not inside the policy. A
 chunk's *issue time* is `t`, the clock value passed to `decide`; all chunk durations are measured from it.
 
+Dropped slots. A slot is dropped when `MAX_BACKLOG` (8) slots are outstanding at its release; the
+loop leaves normally only with an empty RAN queue, so in a completed block a dropped slot is the only
+kind of unfinished slot. `analysis.block_diagnostics` (pure, post hoc, no change to the loop) groups
+the drops into episodes and breaks down the oldest outstanding slot at the first drop (release
+lateness, launch call, launch-to-start, execution, GPU span, detection uncertainty, stall flag, the
+chunks issued around it) with a cause hint (`overload`, `host_stall`, `launch_call_blocked`,
+`late_release`, `gpu_exec`, `gpu_wait`, `detected_late`, `unknown`); it also counts chunks issued
+while a slot was outstanding, which is 0 by construction under R1. Every block with drops stores it
+as `drop_diag`. A launch call is not timed by the stall rule (`last` is reset after it): time lost
+in a blocking launch call is release jitter, not a stall, and is named only by the cause hint.
+
 ### 5.2 Conditions
 
 | ID | Mode (`mode` in config, CLI and CSV) | AI admission policy | Streams | Sweep | Status |
@@ -1348,8 +1359,22 @@ CPU-only (run in CI, marker `not gpu`; plain seeded random cases, no property-te
 | `test_config.py` | Defaults load; invalid values are rejected; `beta_us` clamping |
 | `test_tenants_cpu.py` | With `device="cpu"` and eager execution: chunked matmul equals the full product; the MLP step lowers the loss over 200 steps; `work_units` is additive over chunks |
 
+`test_dispatcher_sim.py`, drop diagnostics: with the free-running filler at `T = 2 ms` the RAN
+queue never holds more than one slot (two on a cold clock) and no filler is issued while a slot is
+outstanding; the cap of 8 is reached only with an injected outage, and the cause hint names it
+(`gpu_exec` for one slot with 18 ms of extra GPU time, `host_stall` for a 25 ms host stall,
+`launch_call_blocked` for a launch call that blocks for 25 ms, `overload` for a slot slower than the
+period); `FreeRun` is detected; empty and degenerate logs do not raise.
+
 GPU (marker `gpu`, run locally): graph checksum equals eager checksum; `alone` 2 s run has p50 in the
-acceptance band; each tenant's `verify()` passes after a 2 s `slotguard` block; `probe` completes.
+acceptance band; each tenant's `verify()` passes after a 2 s `slotguard` block; `probe` completes;
+the start event of a slot reads complete no later than its end event and the clock state is
+readable (`test_start_event_and_clock_state`); `test_keepalive_free_block_diagnostics[flat|prio]`
+runs a RAN-alone block without (A) and with (B) the free-running filler (0.5 s warm-up + 2 s at
+`T = 2 ms`) and prints the drop diagnostics of both. It fails only on a logic error (a filler
+issued while a slot was outstanding, a launched slot never finished, more than 5 % dropped, no
+filler run); dropped slots otherwise end as `xfail` with the summaries. The whole GPU suite takes
+about 8 min; `-k "keepalive_free or start_event"` about 1 min.
 
 ### 7.6 README outline
 

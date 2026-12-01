@@ -929,3 +929,317 @@ def result_lines(claims: dict) -> list[str]:
         lines.append(f"  C[{t}]: C-i={r['C-i']} C-ii={r['C-ii']} C-iii={r['C-iii']} "
                      f"C-iv={r['C-iv']} C-v={r['C-v']}")
     return lines
+
+
+# ----------------------------------------------------------------------------- drop diagnostics
+
+DROP_CAUSES = ("overload", "host_stall", "launch_call_blocked", "late_release", "gpu_exec",
+               "gpu_wait", "detected_late", "unknown")
+
+
+def _r1(x) -> float | None:
+    """ns -> us, rounded to 0.1 us, as a Python float; None for a missing value."""
+    if x is None:
+        return None
+    f = float(x)
+    if not math.isfinite(f):
+        return None
+    return round(f / 1000.0, 1)
+
+
+def _pct_us(x, p: float) -> float | None:
+    a = np.asarray(x, dtype=np.float64)
+    a = a[np.isfinite(a)]
+    if a.size == 0:
+        return None
+    return round(percentile_censored(a, p) / 1000.0, 1)
+
+
+def _cell(v, w: int) -> str:
+    if v is None:
+        s = "-"
+    elif isinstance(v, float):
+        s = f"{v:.0f}" if abs(v) >= 100 else f"{v:.1f}"
+    else:
+        s = str(v)
+    return s.rjust(w)
+
+
+def _slot_detail(log, j: int) -> dict:
+    """Timing of one launched slot (us); `None` where a value was not observed."""
+    rel = int(log.s_release_ns[j])
+    s0 = int(log.s_submit_start_ns[j])
+    s1 = int(log.s_submit_done_ns[j])
+    st = int(log.s_start_ns[j])
+    dn = int(log.s_done_ns[j])
+    lo = int(log.s_done_lo_ns[j])
+    fin = dn >= 0
+    span = float(log.s_gpu_span_us[j])
+    return {"k": int(j), "late_us": _r1(s0 - rel), "call_us": _r1(s1 - s0),
+            "to_start_us": _r1(st - s1) if st >= 0 else None,
+            "exec_us": _r1(dn - st) if (st >= 0 and fin) else None,
+            "resp_us": _r1(dn - rel) if fin else None,
+            "span_us": round(span, 1) if (fin and math.isfinite(span)) else None,
+            "unc_us": _r1(dn - lo) if (fin and lo >= 0) else None,
+            "stall": bool(log.s_cpu_stall[j]), "ai_out": int(log.s_ai_out[j])}
+
+
+_HEAD_KEYS = ("late_us", "call_us", "to_start_us", "exec_us", "resp_us", "span_us", "unc_us",
+              "stall", "ai_out")
+
+
+def _cause(ep: dict, head: dict | None, period_us: float | None, overloaded: bool) -> str:
+    if ep["n_dropped"] > 100 or overloaded:
+        return "overload"
+    if ep["n_stall_flagged"] > 0:
+        return "host_stall"
+    if max(ep["max_call_us"] or 0.0, ep["max_chunk_call_us"] or 0.0) >= 1000.0:
+        return "launch_call_blocked"
+    if period_us and (ep["max_late_us"] or 0.0) >= period_us:
+        return "late_release"
+    if head is None or not head.get("resp_us"):
+        return "unknown"
+    r = head["resp_us"]
+    if head["span_us"] is not None and head["span_us"] >= r / 2:
+        return "gpu_exec"
+    if head["to_start_us"] is not None and head["to_start_us"] >= r / 2:
+        return "gpu_wait"
+    if (head["exec_us"] is not None and head["exec_us"] >= r / 2
+            and (head["span_us"] is None or head["span_us"] < r / 4)):
+        return "detected_late"
+    return "unknown"
+
+
+def block_diagnostics(log, *, ka_idx: int | None = None, gap_slots: int = 16,
+                      max_episodes: int = 3, context: int = 2) -> dict:
+    """Post-hoc account of the dropped slots of one block (a `dispatcher.BlockLog`). Pure.
+
+    A slot is dropped when `max_backlog` slots are outstanding at its release; in a completed
+    block a dropped slot is the only kind of unfinished slot. Drops closer than `gap_slots` slots
+    form one episode. Per episode the oldest slot still outstanding at the release of the first
+    drop (`head`) is broken down into lateness of the release, launch call, launch-to-start,
+    execution and detection, and a cause hint is derived (first rule that applies):
+    overload (> 100 drops in the episode, or > 5 % of the block's slots dropped), host_stall
+    (a stall-flagged slot), launch_call_blocked (a slot or chunk launch call >= 1 ms),
+    late_release (a release late by >= T), gpu_exec (GPU span of the head >= half its
+    response), gpu_wait (launch-to-start >= half), detected_late (execution seen by the host
+    >= half but GPU span < a quarter), unknown. Every value is JSON-serialisable;
+    times are in us. Never raises on empty or degenerate logs.
+    """
+    rel = np.asarray(log.s_release_ns, dtype=np.int64)
+    ns = int(rel.size)
+    drop = np.asarray(log.s_dropped).astype(bool)
+    warm = np.asarray(log.s_warmup).astype(bool)
+    done = np.asarray(log.s_done_ns, dtype=np.int64)
+    sub0 = np.asarray(log.s_submit_start_ns, dtype=np.int64)
+    stall = np.asarray(log.s_cpu_stall).astype(bool)
+    fin = done >= 0
+    launched = ~drop
+    period_ns = int(rel[1] - rel[0]) if ns >= 2 else None
+    period_us = _r1(period_ns) if period_ns is not None else None
+    # an unfinished launched slot (a block left by the safety exit) is outstanding for ever
+    done_eff = np.where(fin, done, np.iinfo(np.int64).max)
+    use = fin & ~warm & launched
+    R = (done - rel)[use]
+    span = np.asarray(log.s_gpu_span_us, dtype=np.float64)[use]
+    span = span[np.isfinite(span)]
+
+    c_issue = np.asarray(log.c_issue_ns, dtype=np.int64)
+    c_ld = np.asarray(log.c_launch_done_ns, dtype=np.int64)
+    c_done = np.asarray(log.c_done_ns, dtype=np.int64)
+    c_idx = np.asarray(log.c_rung_idx)
+    c_st = np.asarray(log.c_stall).astype(bool)
+    nc = int(c_issue.size)
+    c_fin = c_done >= 0
+    c_dur = (c_done - c_issue)[c_fin]
+    c_call = c_ld - c_issue
+
+    # chunks issued while a launched slot was outstanding (submit start <= issue < completion).
+    # Launched slots have increasing submit and completion times: the last launched slot whose
+    # submit started at or before the issue has the latest completion of all candidates.
+    n_while = 0
+    if nc and ns and launched.any():
+        ls = sub0[launched]
+        ld = done_eff[launched]
+        pos = np.searchsorted(ls, c_issue, side="right") - 1
+        ok = pos >= 0
+        n_while = int((ld[pos[ok]] > c_issue[ok]).sum())
+
+    d = {
+        "period_us": period_us, "n_slots": ns, "n_warmup": int(warm.sum()),
+        "n_dropped": int(drop.sum()), "n_dropped_warmup": int((drop & warm).sum()),
+        "n_unfinished": int((~fin).sum()), "n_launched_unfinished": int((~fin & ~drop).sum()),
+        "n_stalls": int(log.n_stalls), "n_stall_flagged": int(stall.sum()),
+        "max_ran_outstanding": int(log.max_ran_outstanding),
+        "max_ai_outstanding": int(log.max_ai_outstanding), "completed": bool(log.completed),
+        "chunk_log_full": bool(log.chunk_log_full),
+        "resp_p50_us": _pct_us(R, 50), "resp_max_us": _r1(R.max()) if R.size else None,
+        "span_p50_us": (round(float(percentile_censored(span, 50)), 1) if span.size else None),
+        "n_chunks": nc, "chunks_per_slot": round(nc / ns, 2) if ns else None,
+        "chunk_dur_p50_us": _pct_us(c_dur, 50), "chunk_dur_p999_us": _pct_us(c_dur, 99.9),
+        "chunk_dur_max_us": _r1(c_dur.max()) if c_dur.size else None,
+        "chunk_call_p50_us": _pct_us(c_call, 50),
+        "chunk_call_max_us": _r1(c_call.max()) if nc else None,
+        "n_chunk_stall": int(c_st.sum()),
+        "n_issued_while_slot_outstanding": n_while,
+    }
+    if ka_idx is not None:
+        d["n_fillers"] = int((c_idx == int(ka_idx)).sum())
+
+    # episodes of dropped slots
+    di = np.flatnonzero(drop)
+    groups: list[list[int]] = []
+    for j in di.tolist():
+        if groups and j - groups[-1][-1] < gap_slots:
+            groups[-1].append(j)
+        else:
+            groups.append([j])
+    d["n_episodes"] = len(groups)
+    # a slot slower than the period all the time drops a slot every few periods: the drops are
+    # spread over many short episodes, so the block share counts as well
+    overloaded = bool(ns) and int(drop.sum()) > 0.05 * ns
+    eps = []
+    for g in groups[:max_episodes]:
+        first, last = g[0], g[-1]
+        cand = np.flatnonzero(launched[:first] & (done_eff[:first] > rel[first]))
+        hj = int(cand[0]) if cand.size else None
+        head = _slot_detail(log, hj) if hj is not None else None
+        a = hj if hj is not None else first
+        ep = {"first": int(first), "last": int(last), "n_dropped": len(g),
+              "in_warmup": bool(warm[first]), "t_ms": round(float(rel[first]) / 1e6, 3),
+              "head": hj}
+        for key in _HEAD_KEYS:
+            ep[key] = head[key] if head is not None else None
+        ep["chunk_at_head"] = None
+        if hj is not None and nc:
+            s = int(sub0[hj])
+            m = np.flatnonzero((c_issue <= s) & ((c_done > s) | ~c_fin))
+            if m.size:
+                i = int(m[-1])
+                ep["chunk_at_head"] = {"i": i, "rung_idx": int(c_idx[i]),
+                                       "issue_us": _r1(c_issue[i] - rel[hj]),
+                                       "dur_us": _r1(c_done[i] - c_issue[i]) if c_fin[i] else None,
+                                       "call_us": _r1(c_call[i]), "stall": bool(c_st[i])}
+        rng = np.arange(a, last + 1)
+        lr = rng[launched[a:last + 1]]
+        ep["max_late_us"] = _r1((sub0[lr] - rel[lr]).max()) if lr.size else None
+        ep["max_call_us"] = (_r1((np.asarray(log.s_submit_done_ns)[lr] - sub0[lr]).max())
+                             if lr.size else None)
+        lo_t = int(rel[a]) - (period_ns or 0)
+        cw = (c_issue >= lo_t) & (c_issue <= int(rel[last]))
+        ep["max_chunk_call_us"] = _r1(c_call[cw].max()) if cw.any() else None
+        ep["n_stall_flagged"] = int(stall[a:last + 1].sum())
+        ep["cause"] = _cause(ep, head, period_us, overloaded)
+        eps.append(ep)
+    d["episodes"] = eps
+    d["summary"] = _diag_summary(d)
+    d["text"] = _diag_text(d, log, eps, context)
+    return d
+
+
+def _diag_summary(d: dict) -> str:
+    T = d["period_us"]
+    ne = d["n_episodes"]
+    s = (f"T={T:.0f} us: " if T is not None else "T=- us: ")
+    s += (f"{d['n_slots']} slots ({d['n_warmup']} warm-up), dropped {d['n_dropped']} "
+          f"({d['n_dropped_warmup']} in warm-up)")
+    if d["n_dropped"]:
+        s += f" in {ne} episode{'s' if ne != 1 else ''}"
+    cps = d["chunks_per_slot"]
+    s += (f", launched-unfinished {d['n_launched_unfinished']}, max outstanding "
+          f"{d['max_ran_outstanding']}, host stalls {d['n_stalls']} ({d['n_stall_flagged']} slots "
+          f"flagged), chunks {d['n_chunks']} ({cps if cps is not None else '-'} per slot, "
+          f"{d['n_issued_while_slot_outstanding']} issued while a slot was outstanding), "
+          f"resp p50/max {_cell(d['resp_p50_us'], 0)}/{_cell(d['resp_max_us'], 0)} us")
+    if not d["episodes"]:
+        return s + "; no dropped slot"
+    ep = d["episodes"][0]
+    s += (f"; episode 1 at {ep['t_ms'] / 1000.0:.3f} s: slots {ep['first']}..{ep['last']}, "
+          f"cause {ep['cause']}")
+    if ep["head"] is not None:
+        s += (f" (head {ep['head']}: resp {_cell(ep['resp_us'], 0)}, span "
+              f"{_cell(ep['span_us'], 0)}, to-start {_cell(ep['to_start_us'], 0)} us)")
+    else:
+        s += " (no slot outstanding at the first drop)"
+    if ne > 1:
+        s += f"; {ne - 1} more episode{'s' if ne > 2 else ''}"
+    return s
+
+
+def _wrap(s: str, width: int = 110, indent: str = "  ") -> list[str]:
+    import textwrap
+    return textwrap.wrap(s, width=width, subsequent_indent=indent, break_on_hyphens=False) or [""]
+
+
+def _diag_text(d: dict, log, eps: list, context: int) -> str:
+    lines = _wrap(d["summary"])
+    ns = d["n_slots"]
+    rel = np.asarray(log.s_release_ns, dtype=np.int64)
+    drop = np.asarray(log.s_dropped).astype(bool)
+    c_issue = np.asarray(log.c_issue_ns, dtype=np.int64)
+    c_ld = np.asarray(log.c_launch_done_ns, dtype=np.int64)
+    c_done = np.asarray(log.c_done_ns, dtype=np.int64)
+    c_idx = np.asarray(log.c_rung_idx)
+    c_st = np.asarray(log.c_stall).astype(bool)
+    for n, ep in enumerate(eps, 1):
+        hj = ep["head"]
+        a = hj if hj is not None else ep["first"]
+        lines += _wrap(
+            f"episode {n}: slots {ep['first']}..{ep['last']} ({ep['n_dropped']} dropped"
+            f"{', in warm-up' if ep['in_warmup'] else ''}) at {ep['t_ms']:.1f} ms, cause "
+            f"{ep['cause']}; head {hj if hj is not None else '-'}; over head..last: max late "
+            f"{_cell(ep['max_late_us'], 0).strip()}, max launch call "
+            f"{_cell(ep['max_call_us'], 0).strip()}, max chunk call "
+            f"{_cell(ep['max_chunk_call_us'], 0).strip()} us, {ep['n_stall_flagged']} slots "
+            f"stall-flagged")
+        ch = ep["chunk_at_head"]
+        if ch is not None:
+            lines += _wrap(f"  chunk outstanding at the launch of the head: #{ch['i']} rung "
+                           f"{ch['rung_idx']}, issued {_cell(ch['issue_us'], 0).strip()} us "
+                           f"from the head's release, call {_cell(ch['call_us'], 0).strip()} us, "
+                           f"duration {_cell(ch['dur_us'], 0).strip()} us, stall "
+                           f"{int(ch['stall'])}")
+        elif hj is not None:
+            lines.append("  no chunk outstanding at the launch of the head")
+        lo = max(0, a - context)
+        hi = min(ep["last"] + context, a + 16, ns - 1)
+        lines.append("  " + "".join(_cell(c, w) for c, w in (
+            ("k", 7), ("rel_ms", 10), ("late", 8), ("call", 8), ("to_st", 8), ("exec", 8),
+            ("resp", 8), ("span", 8), ("unc", 8), ("ai", 4), ("stall", 6), ("drop", 5))))
+        for j in range(lo, hi + 1):
+            if drop[j]:
+                row = [j, round(rel[j] / 1e6, 3)] + [None] * 7 + [None, None, 1]
+            else:
+                x = _slot_detail(log, j)
+                row = [j, round(rel[j] / 1e6, 3), x["late_us"], x["call_us"], x["to_start_us"],
+                       x["exec_us"], x["resp_us"], x["span_us"], x["unc_us"], x["ai_out"],
+                       int(x["stall"]), 0]
+            ws = (7, 10, 8, 8, 8, 8, 8, 8, 8, 4, 6, 5)
+            cells = [_cell(row[0], ws[0]), f"{row[1]:.3f}".rjust(ws[1])]
+            cells += [_cell(v, w) for v, w in zip(row[2:], ws[2:])]
+            lines.append("  " + "".join(cells))
+        t_lo = int(rel[lo])
+        t_hi = int(rel[ep["last"]])
+        sel = np.flatnonzero((c_issue >= t_lo) & (c_issue <= t_hi))
+        if sel.size:
+            lines += _wrap(f"  chunks issued from the release of slot {lo} to that of slot "
+                           f"{ep['last']}: {sel.size} (issue in us relative to the release of "
+                           f"slot {a})", indent="    ")
+            lines.append("  " + "".join(_cell(c, w) for c, w in (
+                ("#", 9), ("rung", 6), ("issue", 10), ("call", 8), ("dur", 8), ("stall", 6))))
+            show = sel.tolist() if sel.size <= 12 else sel[:6].tolist() + [-1] + sel[-6:].tolist()
+            for i in show:
+                if i < 0:
+                    lines.append(f"  {'...':>9} ({sel.size - 12} more)")
+                    continue
+                dur = _r1(c_done[i] - c_issue[i]) if c_done[i] >= 0 else None
+                lines.append("  " + _cell(int(i), 9) + _cell(int(c_idx[i]), 6)
+                             + _cell(_r1(c_issue[i] - rel[a]), 10)
+                             + _cell(_r1(c_ld[i] - c_issue[i]), 8) + _cell(dur, 8)
+                             + _cell(int(c_st[i]), 6))
+        else:
+            lines += _wrap(f"  no chunk issued from the release of slot {lo} to that of slot "
+                           f"{ep['last']}", indent="    ")
+    if d["n_episodes"] > len(eps):
+        lines.append(f"  ({d['n_episodes'] - len(eps)} more episodes not detailed)")
+    return "\n".join(lines)

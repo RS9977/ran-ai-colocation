@@ -384,3 +384,179 @@ def test_no_injected_stall_no_flag(cfg):
     log = run_block(b, clk, FreeRun(3, depth=2), n_slots=400, period_ns=T)
     assert log.n_stalls == 0 and log.c_stall.sum() == 0 and log.s_cpu_stall.sum() == 0
     assert log.c_stall.shape == log.c_issue_ns.shape
+
+
+# ------------------------------------------------------------------ drop diagnostics (fix5)
+# The free-running filler next to the smoke block of the GPU suite (T = 2 ms, 1000 slots): it
+# never backlogs the RAN queue by itself; the cap of 8 outstanding slots is reached only with an
+# injected outage, and `block_diagnostics` names where the time went.
+
+def _ka_spec(discipline="fifo", **kw):
+    s = SimSpec(ran_service_us=[(140, 160), (50, 60)], ran_launch_us=(40, 60), ai_service_us=[],
+                ai_launch_us=(15, 20), discipline=discipline, seed=0, ka_service_us=(120, 150),
+                ka_launch_us=(30, 60))
+    for k, v in kw.items():
+        setattr(s, k, v)
+    return s
+
+
+def _ka_policy():
+    from slotguard.policy import KeepAlive
+    return KeepAlive(NoAI(), 0, w_ns=600_000, l_ns=100_000, guard_ns=20_000,
+                     cpu_guard_ns=10_000, gated=False)
+
+
+def _ka_block(backend, clk, policy=None):
+    import json
+
+    from slotguard.analysis import block_diagnostics
+    pol = policy if policy is not None else _ka_policy()
+    log = run_block(backend, clk, pol, n_slots=1000, period_ns=2_000_000,
+                    chunk_capacity=400_000)
+    d = block_diagnostics(log, ka_idx=0)
+    json.dumps(d)
+    assert all(len(ln) <= 110 for ln in d["text"].splitlines())
+    return log, d, pol
+
+
+class _LongerSlot(SimBackend):
+    """One chosen slot gets extra GPU time (a GPU-side outage)."""
+
+    def __init__(self, clock, spec_, slot, extra_us):
+        super().__init__(clock, spec_)
+        self._n, self._slot, self._extra = 0, slot, int(extra_us * 1000)
+
+    def launch_ran(self, level):
+        h = super().launch_ran(level)
+        if self._n == self._slot:
+            self._service[h] += self._extra
+        self._n += 1
+        return h
+
+
+class _BlockingLaunch(SimBackend):
+    """The first `launch_ai` at or after `at_ns` blocks the host for `dur_ns`."""
+
+    def __init__(self, clock, spec_, at_ns, dur_ns):
+        super().__init__(clock, spec_)
+        self._at, self._dur = at_ns, dur_ns
+
+    def launch_ai(self, rung_idx):
+        h = super().launch_ai(rung_idx)
+        if self._at is not None and self.clock.peek() >= self._at:
+            self.clock.advance(self._dur)
+            self._at = None
+        return h
+
+
+@pytest.mark.parametrize("discipline", ["fifo", "prio"])
+def test_free_filler_never_backlogs_the_ran_queue(discipline):
+    clk = FakeClock(tick_ns=1000)
+    log, d, pol = _ka_block(SimBackend(clk, _ka_spec(discipline)), clk)
+    assert log.completed and not log.s_dropped.any() and (log.s_done_ns >= 0).all()
+    assert log.max_ran_outstanding == 1 and d["max_ran_outstanding"] == 1
+    assert d["n_fillers"] > 5 * 1000 and pol.n_keepalive == d["n_fillers"]
+    assert d["n_issued_while_slot_outstanding"] == 0
+    assert d["n_episodes"] == 0 and d["episodes"] == []
+    assert d["summary"].endswith("no dropped slot")
+
+
+def test_free_filler_on_a_cold_clock_delays_a_slot_by_at_most_one_filler():
+    clk = FakeClock(tick_ns=1000)
+    sp = _ka_spec(ran_service_us=[(900, 1000), (50, 60)], ka_service_us=(1300, 1500))
+    log, d, _ = _ka_block(SimBackend(clk, sp), clk)
+    assert log.completed and d["n_dropped"] == 0 and log.max_ran_outstanding <= 2
+    assert d["n_issued_while_slot_outstanding"] == 0
+
+
+def test_gpu_side_outage_is_diagnosed_as_gpu_exec():
+    clk = FakeClock(tick_ns=1000)
+    log, d, _ = _ka_block(_LongerSlot(clk, _ka_spec(), 300, 18000), clk)
+    assert log.completed and log.max_ran_outstanding == 8 and d["n_dropped"] > 0
+    assert d["n_launched_unfinished"] == 0 and d["n_stall_flagged"] == 0
+    assert d["n_episodes"] == 1
+    ep = d["episodes"][0]
+    assert ep["cause"] == "gpu_exec" and ep["head"] == 300 and not ep["stall"]
+    assert ep["span_us"] >= 18000 and ep["first"] > 300
+    assert d["n_issued_while_slot_outstanding"] == 0       # the fillers resume afterwards
+    assert (log.c_issue_ns > log.s_done_ns[ep["last"] + 1]).sum() > 100
+
+
+def test_host_stall_is_diagnosed_as_host_stall():
+    clk = FakeClock(tick_ns=1000)
+    clk.add_stall(505_000_000, 25_000_000)
+    log, d, _ = _ka_block(SimBackend(clk, _ka_spec()), clk)
+    assert log.completed and d["n_dropped"] > 0 and d["n_episodes"] == 1
+    assert d["episodes"][0]["cause"] == "host_stall"
+    assert log.n_stalls == 1 and d["n_stall_flagged"] > 0
+    assert d["n_issued_while_slot_outstanding"] == 0
+
+
+def test_blocking_launch_call_is_not_a_stall_and_is_diagnosed():
+    # present behaviour, documented: a launch call is not timed by the stall rule (time lost in it
+    # is release jitter), so only the launch-call column explains the drops
+    clk = FakeClock(tick_ns=1000)
+    log, d, _ = _ka_block(_BlockingLaunch(clk, _ka_spec(), 500_000_000, 25_000_000), clk)
+    assert log.completed and d["n_dropped"] > 0 and d["n_episodes"] == 1
+    ep = d["episodes"][0]
+    assert ep["cause"] == "launch_call_blocked" and ep["max_chunk_call_us"] >= 25000
+    assert d["n_stall_flagged"] == 0 and log.n_stalls == 0
+
+
+def test_overload_is_diagnosed_as_overload():
+    clk = FakeClock(tick_ns=1000)
+    sp = _ka_spec(ran_service_us=[(2100, 2200), (50, 60)])
+    log, d, pol = _ka_block(SimBackend(clk, sp), clk)
+    assert log.completed and d["n_dropped"] > 0.05 * 1000
+    assert {ep["cause"] for ep in d["episodes"]} == {"overload"}
+    assert pol.n_keepalive == 0 and d["n_fillers"] == 0 and d["n_launched_unfinished"] == 0
+
+
+def test_detector_counts_chunks_issued_while_a_slot_is_outstanding():
+    clk = FakeClock(tick_ns=1000)
+    _, d, _ = _ka_block(SimBackend(clk, _ka_spec()), clk, FreeRun(0, 1))
+    assert d["n_issued_while_slot_outstanding"] > 0
+
+
+def test_block_diagnostics_edge_cases_do_not_raise():
+    import json
+
+    from slotguard.analysis import block_diagnostics
+
+    def check(log, **kw):
+        d = block_diagnostics(log, **kw)
+        json.dumps(d)
+        assert all(len(ln) <= 110 for ln in d["text"].splitlines())
+        return d
+
+    clk = FakeClock()
+    sim = SimBackend(clk, spec())
+    d = check(run_block(sim, clk, FreeRun(0), n_slots=50, period_ns=T, ran_enabled=False,
+                        max_chunks=20), ka_idx=2)
+    assert d["n_slots"] == 0 and d["period_us"] is None and d["n_chunks"] == 20
+    assert d["summary"].startswith("T=- us") and d["summary"].endswith("no dropped slot")
+    clk = FakeClock()
+    d = check(run_block(SimBackend(clk, spec()), clk, NoAI(), n_slots=200, period_ns=T))
+    assert d["n_chunks"] == 0 and d["chunk_dur_p50_us"] is None and "n_fillers" not in d
+    clk = FakeClock()
+    d = check(run_block(SimBackend(clk, spec()), clk, NoAI(), n_slots=1, period_ns=T))
+    assert d["n_slots"] == 1 and d["period_us"] is None and d["resp_p50_us"] is not None
+    # every slot dropped, no start time seen anywhere, a warm-up drop
+    clk = FakeClock()
+    log = run_block(SimBackend(clk, spec()), clk, NoAI(), n_slots=40, period_ns=T,
+                    warmup_slots=5)
+    log.s_dropped[:] = 1
+    log.s_done_ns[:] = -1
+    log.s_start_ns[:] = -1
+    log.s_done_lo_ns[:] = -1
+    d = check(log)
+    assert d["n_dropped"] == 40 and d["n_dropped_warmup"] == 5 and d["n_episodes"] == 1
+    ep = d["episodes"][0]
+    assert ep["head"] is None and ep["in_warmup"] and ep["cause"] == "overload"
+    assert d["resp_p50_us"] is None
+    # launched slots without a start time
+    clk = FakeClock()
+    log = run_block(SimBackend(clk, spec()), clk, FreeRun(1), n_slots=100, period_ns=T)
+    log.s_start_ns[:] = -1
+    d = check(log)
+    assert d["n_dropped"] > 0 and d["episodes"][0]["to_start_us"] is None

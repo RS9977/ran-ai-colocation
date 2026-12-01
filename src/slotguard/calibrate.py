@@ -12,7 +12,7 @@ import time
 
 import numpy as np
 
-from .analysis import percentile_censored, service_us, split_stats
+from .analysis import block_diagnostics, percentile_censored, service_us, split_stats
 from .clockstate import fmt as fmt_clock
 from .config import RAN_PRESETS
 from .dispatcher import chunk_capacity_for, levels_for, run_block
@@ -137,11 +137,27 @@ def measure_alone(session, n_slots, levels=None, ka: dict | None = None) -> dict
     clock_after = _clock_state(session)
     m = alone_stats(log, c.k_out, c.quantile, c.rho)
     m.update(clock_before=clock_before, clock_after=clock_after)
+    if m["n_dropped"]:
+        m["drop_diag"] = drop_summary(log, session.keepalive["idx"] if ka else None)
     if ka:
         w, lt, n_st = filler_samples(log, session.keepalive["idx"], warm * kw["period_ns"])
         m["ka_w_us"], m["ka_l_us"], m["ka_n_stall_excluded"] = w, lt, n_st
         m["ka_per_slot"] = float(w.size + n_st) / m["n"] if m["n"] else 0.0
     return m
+
+
+def drop_summary(log, ka_idx: int | None) -> str:
+    """The one-line `analysis.block_diagnostics` summary of a block with dropped slots; never
+    raises."""
+    try:
+        return block_diagnostics(log, ka_idx=ka_idx)["summary"]
+    except Exception as e:  # reported, never fatal
+        return f"diagnostics failed ({type(e).__name__}: {e})"
+
+
+def drops_line(m: dict) -> str | None:
+    """The line under a preset line when its RAN-alone block dropped slots, else None."""
+    return f"      drops: {m['drop_diag']}" if m.get("drop_diag") else None
 
 
 def alone_stats(log, k_out: float, quantile: float = 99.9, rho: float = 0.25) -> dict:
@@ -498,6 +514,9 @@ def _infeasible_message(measured_by_timing: list, cfg) -> str:
                      + (" (relaxed timing):" if timing.get("relaxed") else ":"))
         for p, m in measured.items():
             lines.append(preset_line(p, m))
+            dl = drops_line(m)
+            if dl:
+                lines.append(dl)
     lines.append("(presets are scanned smallest first; the scan stops at the first one that does "
                  "not qualify. The service-time percentiles above show which calib.quantile "
                  "would be feasible; the chosen quantile is part of the claim.)")
@@ -535,6 +554,9 @@ def calibrate(session, *, short: bool) -> dict:
         cl = clock_line(m)
         if cl:
             print(cl)
+        dl = drops_line(m)
+        if dl:
+            print(dl)
         return m
 
     for timing in timing_ladder(session.timing):
@@ -562,6 +584,9 @@ def calibrate(session, *, short: bool) -> dict:
     keys = ("c1_us", "j1_us", "p50_us", "p99_us", "p999_us", "p9999_us", "max_us", "r_p50_us",
             "eps_c", "n_queued", "a4_ok", "deadline_ok", "load_ok", "guarantee", "qualifies")
     presets_out = {p: {k: m.get(k) for k in keys} for p, m in measured.items()}
+    for p, m in measured.items():
+        if m.get("drop_diag"):
+            presets_out[p]["drop_diag"] = m["drop_diag"]
     alone = {"preset": choice, "presets": presets_out, "c1_us": sel["c1_us"],
              "j1_us": sel["j1_us"], "eps_c": sel["eps_c"],
              "eps_c_margin": sel.get("eps_c_margin"), "r_p50_us": sel.get("r_p50_us"),

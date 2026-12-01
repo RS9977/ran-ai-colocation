@@ -138,7 +138,14 @@ no browser video. Do not go past a red stop condition.
 | 6. Combine | `slotguard analyze runs/A runs/B runs/C --out runs/combined`, then `slotguard plot runs/A runs/B runs/C --out runs/combined` | 1 min | Combined `claims.json` and figures | |
 | 7. Optional | `--soak-bmax`, `--soak-min 60`, `slotguard_auto`, `chunk_prio`, `probe --greenctx` | as needed | Secondary results | |
 
-After stage 1, `python -m pytest -m gpu` runs the GPU smoke tests. Every GPU command accepts
+After stage 1, `python -m pytest -m gpu` runs the GPU smoke tests (about 8 min: they include a full
+probe and three short calibrations). The quick subset is
+`python -m pytest -m gpu -k "keepalive_free or start_event" -s -rxs` (about 1 min): a RAN-alone block
+without and with the free-running filler, at flat and at RAN-high stream priorities, with the drop
+diagnostics printed for every block. There `xfailed` means "slots were dropped by a platform
+disturbance; the printed diagnostics say where the time went" and `failed` means a logic error (a
+filler issued while a slot was outstanding, a launched slot that never finished, more than 5 % of
+the slots dropped, no filler run). Every GPU command accepts
 `--dry-run`, which prints the resolved configuration, the ordered block list and the estimated wall
 time without touching CUDA. Exit codes: 0 success, 2 a blocking check failed, 3 CUDA not available,
 4 malformed input. `--debug` shows full tracebacks; it may be given before or after the command
@@ -236,6 +243,25 @@ episode test alone cannot separate from the floor).
   events that a host stall does not explain.
 - Completion is polled before every release: a slot is dropped only if 8 slots are still outstanding
   after the poll, and a slot that finished just before a release is never counted as running.
+- Dropped slots: a slot is dropped (never launched) when 8 slots are outstanding at its release; in
+  a completed block a dropped slot is the only kind of unfinished slot. Every block with drops
+  stores `drop_diag` in its metadata (`analysis.block_diagnostics`): counts, and per drop episode the
+  oldest slot still outstanding at the first drop (the head) broken down into release lateness,
+  launch call, launch-to-start, execution, response, GPU span and detection uncertainty, the chunks
+  issued around it, and a cause hint. A run prints the diagnosis under the block line for the
+  modes that never issue AI work while a slot is outstanding (`alone`, `static_tdm`, `slotguard`,
+  `slotguard_auto`: in full for the first three such blocks with drops outside the warm-up, then as
+  one `drops:` line); the baselines drop slots by design and keep it in the block file only. A
+  calibration prints the one-line summary under a preset line whose RAN-alone block dropped slots.
+  The cause hints (first that applies): `overload`, more than 100 drops in the episode or more than
+  5 % of the block's slots dropped (the slot does not fit the period); `host_stall`, a slot of the
+  episode carries the stall flag; `launch_call_blocked`, a slot or chunk launch call of 1 ms or more;
+  `late_release`, a release late by a period or more without a stall flag or a long call;
+  `gpu_exec`, the head's GPU span is at least half its response (it executed slowly);
+  `gpu_wait`, its launch-to-start is at least half (it waited to start); `detected_late`, its
+  execution as seen by the host is at least half but its GPU span below a quarter (the completion
+  was seen late); `unknown` otherwise. A blocking launch call is counted as release jitter and is
+  not covered by the stall flag (`last` is reset after every launch).
 - Process setup: the dispatcher is pinned to one CPU (`timing.cpu_core`) and asks for `SCHED_FIFO`
   where that is permitted and safe for a busy-spinning thread (`SLOTGUARD_NO_FIFO=1` turns the
   request off); what was obtained is printed and recorded in `meta.json`.

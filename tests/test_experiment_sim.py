@@ -153,12 +153,18 @@ def test_block_files_carry_the_split_and_keepalive_fields(sim_run):
         with np.load(os.path.join(rd, b["file"])) as f:
             assert f["s_start_ns"].shape == f["s_done_lo_ns"].shape == f["s_release_ns"].shape
             m = json.loads(str(f["meta_json"]))
+            n_drop = int(f["s_dropped"].sum())
             fin = f["s_done_ns"] >= 0
             if fin.any():
                 assert (f["s_done_lo_ns"][fin] <= f["s_done_ns"][fin]).all()
                 assert (f["s_done_lo_ns"][~fin] == -1).all()
         assert m["keepalive"] == {"enabled": False}
         assert m["clock_start"] is None and m["clock_end"] is None
+        assert "drop_diag" in m
+        if m["drop_diag"] is not None:
+            assert m["drop_diag"]["n_dropped"] == n_drop > 0
+        else:
+            assert n_drop == 0
     with open(os.path.join(rd, "summary.csv")) as fh:
         rows = {r["cond_id"]: r for r in csv.DictReader(fh)}
     for col in ("g_p50", "g_first", "g_last", "det_unc_p99", "keepalive", "n_keepalive",
@@ -193,3 +199,44 @@ def test_naive_xproc_is_not_wrapped_by_the_keepalive_filler(cfg, tmp_path, monke
         n[mode] = summarize_block(load_block(str(tmp_path / f"{mode}_rep0.npz")), {})[
             "n_keepalive"]
     assert n["naive_xproc"] == 0 and n["alone"] > 400
+
+
+def test_blocks_with_drops_carry_and_print_their_diagnosis(cfg, tmp_path, capsys):
+    # a period shorter than the slot overloads the RAN stream: every block with slots drops
+    from slotguard.calibrate import calibrate
+    from slotguard.experiment import DIAGNOSED_MODES, make_session, run_session, sim_config
+    c = sim_config(cfg)
+    c.timing.block_s = 0.2
+    calib = calibrate(make_session(c, "matmul", "sim"), short=True)
+    calib["timing"]["period_us"] = 120.0
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps(calib))
+    capsys.readouterr()
+    rd = run_session(make_session(c, "matmul", "sim"), out_root=str(tmp_path / "runs"),
+                     modes=["naive", "static_tdm", "slotguard"], reps=1, no_soak=True,
+                     calib_path=str(path))
+    out = capsys.readouterr().out
+    meta = json.load(open(os.path.join(rd, "meta.json")))
+    blocks = []
+    for b in sorted(meta["blocks"], key=lambda b: b["order"]):
+        blk = load_block(os.path.join(rd, b["file"]))
+        d = blk.meta["drop_diag"]
+        n = int(blk.arrays["s_dropped"].sum()) if blk.arrays["s_dropped"].size else 0
+        assert (d is None) == (n == 0)           # e.g. ai_alone, and the light DDDDU pattern
+        if d is not None:
+            assert d["n_dropped"] == n and d["summary"].startswith("T=120 us: ")
+            assert d["episodes"][0]["cause"] == "overload"
+            blocks.append((b["order"], blk.meta["mode"], d))
+    shown = [(k, d) for k, mode, d in blocks if mode in DIAGNOSED_MODES]
+    assert len(shown) >= 5 and any(mode == "naive" for _, mode, _ in blocks)
+    lines = out.splitlines()
+    # the first three diagnosed blocks with drops print the full diagnosis, later ones the
+    # summary only; a baseline that drops by design (naive) prints nothing more than its line
+    assert sum(ln.startswith("    episode 1: slots ") for ln in lines) == 3
+    assert sum(ln.startswith("    drops: T=120 us: ") for ln in lines) == len(shown) - 3
+    assert "        k    rel_ms    late    call   to_st" in out
+    for k, d in shown[3:]:
+        i = next(i for i, ln in enumerate(lines) if ln.startswith(f"[{k + 1:>3}] "))
+        assert lines[i + 1] == "    drops: " + d["summary"]
+    i = next(i for i, ln in enumerate(lines) if ln.startswith("[") and " naive " in ln)
+    assert lines[i + 1].startswith("[") or not lines[i + 1].startswith("    ")

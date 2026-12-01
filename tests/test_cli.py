@@ -186,3 +186,6 @@ def test_demo_keepalive_on_the_simulated_backend(tmp_path, capsys):
             assert z["c_stall"].dtype == np.int8 and z["c_stall"].shape == z["c_rung"].shape
             m = json.loads(str(z["meta_json"]))
         assert m["keepalive"]["enabled"] and m["keepalive"]["mode"] == "free"
+        # the baselines drop slots by design: diagnosed in the file, not printed
+        assert (m["drop_diag"] is None) == (m["mode"] not in ("naive", "prio")), m["mode"]
+    assert "drops:" not in out and "episode 1: slots" not in out
