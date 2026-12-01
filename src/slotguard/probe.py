@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 import torch
 
-from .calibrate import ENV_CHECKLIST, RELAXED, alone_stats, qualifies, select_preset
+from .calibrate import ENV_CHECKLIST, alone_stats, assess, select_preset, timing_ladder
 from .config import load_config
 
 SKIP_NO_CUDA = "SKIP (no CUDA device)"
@@ -303,9 +303,10 @@ def p6_overlap(ran_graph) -> CheckResult:
 
 
 def p7_pacing(cfg, slots: dict) -> CheckResult:
-    """RAN alone, paced by the dispatcher, with the preset rule of `slotguard calibrate`
-    (C_1 + J_1 <= calib.preset_load * T, presets smallest first, relaxed timing if none
-    qualifies). A quick prediction from 4000 slots per preset; calibration decides."""
+    """RAN alone, paced by the dispatcher, judged with the preset rule of `slotguard calibrate`
+    (guarantee conditions and typical load, presets smallest first, relaxed timing if no preset
+    meets the guarantee conditions). A quick prediction from 4000 slots per preset; calibration
+    decides."""
     # GPU-only: not exercised in CI
     from .analysis import xg_values
     from .backend_torch import TorchBackend, make_streams
@@ -314,15 +315,16 @@ def p7_pacing(cfg, slots: dict) -> CheckResult:
     from .experiment import timed_region
     from .policy import NoAI
     t = cfg.timing
-    load, k_out = cfg.calib.preset_load, cfg.calib.k_out
-    timings = [(float(t.period_us), float(t.deadline_us))]
-    if t.period_us < RELAXED["period_us"]:
-        timings.append((RELAXED["period_us"], RELAXED["deadline_us"]))
+    c = cfg.calib
+    load, g = c.preset_load, 1.0 + c.rho
+    ladder = timing_ladder({"period_us": float(t.period_us), "deadline_us": float(t.deadline_us),
+                            "tight_deadline_us": float(t.tight_deadline_us)})
     streams = make_streams(0, 0)        # one pair for all blocks (the stream pool is finite)
     warm, n = 400, 4000
     scans, parts = [], []
     choice = sel = None
-    for T, D in timings:
+    for tm in ladder:
+        T, D = tm["period_us"], tm["deadline_us"]
         measured: dict = {}
         for p, ran in slots.items():
             be = TorchBackend(ran, None, ran_priority=0, ai_priority=0,
@@ -332,7 +334,7 @@ def p7_pacing(cfg, slots: dict) -> CheckResult:
                 log = run_block(be, PerfClock(), NoAI(), n_slots=warm + n,
                                 period_ns=int(round(T * 1000)), warmup_slots=warm,
                                 max_backlog=t.max_backlog, stall_ns=int(t.stall_us * 1000))
-            m = alone_stats(log, k_out)
+            m = assess(alone_stats(log, c.k_out, c.quantile, c.rho), T, D, load, c.rho)
             ms = log.s_warmup == 0
             fin = log.s_done_ns >= 0
             R = np.where(fin, (log.s_done_ns - log.s_release_ns) / 1000.0, np.inf)
@@ -344,29 +346,37 @@ def p7_pacing(cfg, slots: dict) -> CheckResult:
                      resp_p50_us=float(np.median(R[ms])), stalls=int(log.n_stalls),
                      jitter_us=[float(np.percentile(J, q)) for q in (50, 99.9)] if J.size else [],
                      xg_us=[float(np.percentile(xg, q)) for q in (50, 99)] if xg.size else [],
-                     loop_hist=log.loop_hist.tolist(), qualifies=qualifies(m, T, load))
+                     loop_hist=log.loop_hist.tolist())
             measured[p] = m
-            parts.append(f"T = {T:.0f} us preset {p}: C_1 {m['c1_us']:.1f} + J_1 "
-                         f"{m['j1_us']:.1f} us against {load * T:.0f} us "
-                         f"({'qualifies' if m['qualifies'] else 'does not qualify'}), R p50 "
-                         f"{m['resp_p50_us']:.1f} us, misses at D = {D:.0f} us "
-                         f"{m['misses']}/{m['n_slots']}, dropped {m['n_dropped']}, jitter "
-                         f"p50/p99.9 {'/'.join(f'{v:.1f}' for v in m['jitter_us'])} us, X - G "
-                         f"p50/p99 {'/'.join(f'{v:.1f}' for v in m['xg_us'])} us, stalls "
-                         f"{m['stalls']}")
+            verdict = ("qualifies" if m["qualifies"] else
+                       "meets the guarantee conditions, typical load too high" if m["guarantee"]
+                       else "does not meet the guarantee conditions")
+            parts.append(
+                f"T = {T:.0f} us preset {p}: C_1 {m['c1_us']:.1f}, J_1 {m['j1_us']:.1f} us; "
+                f"A4 {g:g} * C_1 = {g * m['c1_us']:.1f} <= {T:.0f} "
+                f"{'ok' if m['a4_ok'] else 'NO'}, bound {g * (m['c1_us'] + m['j1_us']):.1f} <= "
+                f"D = {D:.0f} {'ok' if m['deadline_ok'] else 'NO'}, typical load R p50 "
+                f"{m['resp_p50_us']:.1f} <= {load * T:.0f} {'ok' if m['load_ok'] else 'NO'} "
+                f"({verdict}); service p50/p99/p99.9/max "
+                f"{m['p50_us']:.1f}/{m['p99_us']:.1f}/{m['p999_us']:.1f}/{m['max_us']:.1f} us, "
+                f"above C_1 {m['eps_c']:.1e}, launched behind a running slot {m['n_queued']}, "
+                f"misses at D {m['misses']}/{m['n_slots']}, dropped {m['n_dropped']}, jitter "
+                f"p50/p99.9 {'/'.join(f'{v:.1f}' for v in m['jitter_us'])} us, X - G "
+                f"p50/p99 {'/'.join(f'{v:.1f}' for v in m['xg_us'])} us, stalls "
+                f"{m['stalls']}")
             if not m["qualifies"]:
                 break
-        choice = select_preset(measured, T, load)
+        choice = select_preset(measured, T, D, load, c.rho)
         scans.append({"period_us": T, "deadline_us": D, "presets": measured, "choice": choice})
         if choice:
             sel = measured[choice]
             break
     relaxed = bool(choice) and len(scans) > 1
     data = {"scans": scans, "preset": choice, "relaxed": relaxed, "preset_load": load,
-            "period_us": scans[-1]["period_us"] if choice else None}
+            "quantile": c.quantile, "period_us": scans[-1]["period_us"] if choice else None}
     summ = "; ".join(parts)
     if not choice:
-        return CheckResult("FAIL", summ + "; no preset qualifies",
+        return CheckResult("FAIL", summ + "; no preset meets the guarantee conditions",
                            "calibration would be infeasible: go through the environment "
                            "checklist and send these lines", data)
     summ += f"; predicted choice: preset {choice} at T = {data['period_us']:.0f} us"
@@ -374,6 +384,9 @@ def p7_pacing(cfg, slots: dict) -> CheckResult:
     if relaxed:
         act.append(f"nothing to set: `slotguard calibrate` applies the same rule and relaxes "
                    f"the timing to T = {data['period_us']:.0f} us by itself")
+    if not sel["load_ok"]:
+        act.append("the chosen preset leaves less than the configured share of a typical period "
+                   "for AI work (the bound is unaffected)")
     if sel["misses"]:
         act.append(f"the chosen preset alone misses {sel['misses']} deadlines: check the "
                    f"environment checklist")

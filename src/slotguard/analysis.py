@@ -105,6 +105,7 @@ class Block:
 class Derived:
     J: np.ndarray
     X: np.ndarray
+    S: np.ndarray
     R: np.ndarray
     G: np.ndarray
     miss: np.ndarray
@@ -130,6 +131,23 @@ def load_block(path) -> Block:
     return Block(path=str(path), arrays=arrays, meta=meta, loop_hist=arrays.pop("loop_hist"))
 
 
+def service_us(submit_done_ns, done_ns) -> np.ndarray:
+    """Service time `S_k` of each slot in us: detection time minus the later of its own launch
+    and the detection of its predecessor on the RAN stream (one FIFO stream, so a slot cannot
+    start before its predecessor has finished). This is the quantity assumption A1 bounds.
+    `X_k = done - launch` additionally contains the time queued behind the predecessor, so one
+    long slot makes a run of long `X_k` but a single long `S_k`. `inf` for dropped and
+    unfinished slots (`done < 0`)."""
+    sub = np.asarray(submit_done_ns, dtype=np.float64)
+    don = np.asarray(done_ns, dtype=np.float64)
+    if don.size == 0:
+        return np.zeros(0, dtype=np.float64)
+    prev = np.empty_like(don)
+    prev[0] = -np.inf
+    prev[1:] = np.maximum.accumulate(np.where(don >= 0, don, -np.inf))[:-1]
+    return np.where(don >= 0, (don - np.maximum(sub, prev)) / 1000.0, np.inf)
+
+
 def derive(block: Block) -> Derived:
     a, m = block.arrays, block.meta
     rel = a["s_release_ns"].astype(np.float64)
@@ -141,7 +159,8 @@ def derive(block: Block) -> Derived:
     X = np.where(fin, (don - sub) / 1000.0, np.inf)
     R = np.where(fin, (don - rel) / 1000.0, np.inf)
     D, Dt = float(m["deadline_us"]), float(m["tight_deadline_us"])
-    return Derived(J=J, X=X, R=R, G=a["s_gpu_span_us"].astype(np.float64),
+    return Derived(J=J, X=X, S=service_us(sub, don), R=R,
+                   G=a["s_gpu_span_us"].astype(np.float64),
                    miss=(R > D) | dropped | ~fin, miss_tight=(R > Dt) | dropped | ~fin,
                    measured=a["s_warmup"] == 0, stall=a["s_cpu_stall"] == 1)
 
@@ -191,7 +210,7 @@ def summarize_block(block: Block, ref: dict) -> dict:
         d = derive(block)
         ms = d.measured
         n = int(ms.sum())
-        Rm, Jm, Xm = d.R[ms], d.J[ms], d.X[ms]
+        Rm, Jm, Sm = d.R[ms], d.J[ms], d.S[ms]
         miss, mt, st = d.miss[ms], d.miss_tight[ms], d.stall[ms]
         ao = a["s_ai_out"][ms] == 1
         row.update(n_slots=n, n_miss=int(miss.sum()), n_drop=int(a["s_dropped"][ms].sum()),
@@ -218,7 +237,7 @@ def summarize_block(block: Block, ref: dict) -> dict:
             fl = Rm > float(c_hat) + float(j_hat)
             ev["flag"] = {"n": int(fl.sum()), "ep": episodes(fl, gap),
                           "n_ns": int((fl & ok).sum()), "ep_ns": episodes(fl & ok, gap)}
-            row["n_exceed_c"] = int((ok & ~ao & (Xm > float(c_hat))).sum())
+            row["n_exceed_c"] = int((ok & ~ao & (Sm > float(c_hat))).sum())
             row["n_exceed_j"] = int((ok & (Jm > float(j_hat))).sum())
         if bound not in (None, ""):
             viol = ok & (Rm > float(bound))
@@ -421,36 +440,46 @@ def session_status(s: SessionData) -> dict:
             reasons.append(f"alone miss rate {p0:.2e} > 1e-3")
         if e0 / len(alone) > 1:
             reasons.append(f"{e0} miss episodes in {len(alone)} alone blocks (> 1 per block)")
-    # X - G (CPU-side minus GPU-side span of a slot launched onto an empty stream). A constant
-    # offset is the platform's launch latency; it is inside every measured X, hence inside C_hat,
-    # and is only reported. What invalidates a session is an offset that varies: within a block
-    # (p99 - p50) or between the alone blocks (drift of p50), beyond analysis.xg_spread_us.
+    # X - G (CPU-side minus GPU-side span of a slot launched onto an empty stream) is the
+    # platform's launch-to-start latency. Its level and its spread within a block are inside
+    # every measured service time, hence inside the calibrated quantile C_hat, and are only
+    # reported. What invalidates a session is a latency that is not stationary: a drift of its
+    # p50 or of its p99 between the alone blocks beyond analysis.xg_spread_us (calibration
+    # would then no longer describe the blocks it is applied to).
     lim = float(s.calib.get("_xg_spread_us", XG_SPREAD_US))
     xg = [r["xg_p99"] for r in alone if r.get("xg_p99") not in ("", None)]
     xg_p99 = max(xg) if xg else None
     pairs = [(float(r["xg_p50"]), float(r["xg_p99"])) for r in alone
              if r.get("xg_p50") not in ("", None) and r.get("xg_p99") not in ("", None)]
-    xg_p50 = xg_spread = xg_drift = None
+    xg_p50 = xg_spread = xg_drift = xg_drift99 = None
     if pairs:
         p50s = [a for a, _ in pairs]
+        p99s = [b for _, b in pairs]
         xg_p50 = float(np.median(p50s))
         xg_spread = max(b - a for a, b in pairs)
         xg_drift = max(p50s) - min(p50s)
-        if xg_spread > lim:
-            reasons.append(f"X - G spread (p99 - p50) {xg_spread:.1f} us > {lim:g} us in an "
-                           f"alone block (offset p50 {xg_p50:.1f} us)")
+        xg_drift99 = max(p99s) - min(p99s)
         if xg_drift > lim:
-            reasons.append(f"X - G offset drifts by {xg_drift:.1f} us > {lim:g} us between "
+            reasons.append(f"X - G offset (p50) drifts by {xg_drift:.1f} us > {lim:g} us between "
+                           f"alone blocks")
+        if xg_drift99 > lim:
+            reasons.append(f"X - G p99 drifts by {xg_drift99:.1f} us > {lim:g} us between "
                            f"alone blocks")
     eps_c = s.calib.get("eps_c")
-    if eps_c is not None and eps_c > 1e-3:
-        reasons.append(f"disturbance rate eps_C {eps_c:.2e} > 1e-3")
+    eps_lim = float(s.calib.get("eps_target") or 1e-3)
+    if eps_c is not None and eps_c > eps_lim * (1 + 1e-9):
+        reasons.append(f"disturbance rate eps_C {eps_c:.2e} > {eps_lim:g}")
+    for name, text in (("a4_c_hat_le_period", "C_hat > T (assumption A4)"),
+                       ("bound_le_deadline", "C_hat + J_hat > D")):
+        if (s.calib.get("checks") or {}).get(name) is False:
+            reasons.append(f"calibration check failed: {text}")
     bad = [r["cond_id"] for r in s.rows if not r.get("valid")]
     if bad:
         reasons.append(f"invalid blocks: {', '.join(sorted(set(bad)))}")
     return {"run_id": s.run_id, "tenant": s.tenant, "status": "INCONCLUSIVE" if reasons else "OK",
             "reasons": reasons, "p0": p0, "e0": e0, "n0": n0, "eps_c": eps_c, "xg_p99": xg_p99,
-            "xg_p50": xg_p50, "xg_spread": xg_spread, "xg_drift": xg_drift, "xg_limit": lim}
+            "xg_p50": xg_p50, "xg_spread": xg_spread, "xg_drift": xg_drift,
+            "xg_drift99": xg_drift99, "xg_limit": lim}
 
 
 def _a_i(s: SessionData, mode: str, key: str) -> dict:
@@ -520,8 +549,9 @@ def _c_checks(s: SessionData, cond_rows, floor_rows, key, soak_cond, soak_floor)
     # C-iii: assumption audit
     chunks = sum(int(r.get("n_chunks") or 0) for r in cond_rows)
     over = sum(int(r.get("n_overrun") or 0) for r in cond_rows)
-    ok = (over <= 1e-3 * chunks) if chunks else True
-    audit = {"n_chunks": chunks, "n_overrun": over}
+    eps_lim = float(s.calib.get("eps_target") or 1e-3)     # the declared disturbance rate
+    ok = (over <= eps_lim * chunks) if chunks else True
+    audit = {"n_chunks": chunks, "n_overrun": over, "overrun_limit": eps_lim}
     for col in ("n_exceed_c", "n_exceed_j"):
         k1 = sum(int(r.get(col) or 0) for r in cond_rows)
         k0 = sum(int(r.get(col) or 0) for r in floor_rows)
@@ -770,8 +800,10 @@ def result_lines(claims: dict) -> list[str]:
             lines.insert(1, f"  {s['tenant']} INCONCLUSIVE because: " + "; ".join(s["reasons"]))
         if s.get("xg_spread") is not None:
             lines.append(f"  X - G in alone blocks [{s['tenant']}]: offset p50 {s['xg_p50']:.1f} "
-                         f"us (reported only), spread {s['xg_spread']:.1f} us, drift "
-                         f"{s['xg_drift']:.1f} us (limit {s['xg_limit']:g} us)")
+                         f"us and spread (p99 - p50) {s['xg_spread']:.1f} us (reported only: "
+                         f"both are inside C_hat); drift between blocks of the p50 "
+                         f"{s['xg_drift']:.1f} us, of the p99 {s['xg_drift99']:.1f} us "
+                         f"(limit {s['xg_limit']:g} us)")
     for t, r in c["C"]["per_tenant"].items():
         lines.append(f"  C[{t}]: C-i={r['C-i']} C-ii={r['C-ii']} C-iii={r['C-iii']} "
                      f"C-iv={r['C-iv']} C-v={r['C-v']}")

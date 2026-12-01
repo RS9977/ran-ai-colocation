@@ -136,6 +136,7 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
     r_next = t0
     r_last = t0 + (n_slots - 1) * period_ns
     safety = 8 * max(period_ns, 5_000_000)
+    ran_free = 0                  # detection time of the last completed slot
     last = now_f()
 
     while True:
@@ -183,7 +184,10 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
             r_j = t0 + j * period_ns
             s_done[j] = t - t0
             s_span[j] = span(h)
-            on_slot(j, t - sd, sd - r_j, t - r_j, ran_ao.popleft())
+            # service time: a slot launched behind a running one starts when that one ends
+            on_slot(j, t - (sd if sd > ran_free else ran_free), sd - r_j, t - r_j,
+                    ran_ao.popleft())
+            ran_free = t
         # 3. AI completions
         while ai_h and done(ai_h[0]):
             t = now_f()

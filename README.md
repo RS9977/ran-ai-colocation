@@ -13,7 +13,12 @@ evaluated on a GPU yet. The first probe on the target laptop showed that the def
 `M`) needs about 570 us of GPU time, more than the 500 us period: its cost is set by its kernel
 count, not by its tensor sizes. Two smaller presets (`XS`, `XXS`) were added for that reason, and
 calibration decides by measurement which preset and which timing (0.5 ms / 1.5 ms, or relaxed to
-1 ms / 3 ms) the machine supports.
+1 ms / 3 ms) the machine supports. The second probe showed the shape of the platform noise: the
+RAN alone has a median service time of about 0.2 ms, a launch latency with a 1 % tail of more than
+0.1 ms, and rare GPU-side disturbances of 1 to 1.6 ms that no deadline of 1.5 ms can always absorb.
+The execution-time bound is therefore a declared quantile (p99.9 by default) plus a margin, not a
+maximum: the bound holds except at the platform's disturbance rate, which is measured with the RAN
+alone and reported next to every result.
 
 The full design, including every definition and pass/fail criterion, is in
 [docs/DESIGN.md](docs/DESIGN.md).
@@ -22,9 +27,10 @@ Open points that only a run on the GPU can settle, each reported by `slotguard p
 session itself: whether every stage of the slot (cuFFT, complex matmul, `index_add_`) and the
 whole-network training step capture as CUDA graphs (a stage that does not is replaced by an
 equal-cost matmul, and that is recorded); whether the driver applies a stream's priority to a graph
-launched on it; how steady the launch-to-start latency is under WSL2 (its level is harmless, because
-it is inside every measured execution time; a session is INCONCLUSIVE if the difference between the
-CPU-side and GPU-side spans of the RAN alone *varies* by more than `analysis.xg_spread_us`, 50 us);
+launched on it; whether the launch-to-start latency under WSL2 is stationary (its level and its tail
+are inside every measured execution time, hence inside the bound; a session is INCONCLUSIVE if the
+p50 or the p99 of the difference between the CPU-side and GPU-side spans of the RAN alone *drifts*
+between blocks by more than `analysis.xg_spread_us`, 50 us);
 and whether the green-context driver calls work at all on this stack (optional probe, expected not
 to).
 
@@ -124,8 +130,8 @@ no browser video. Do not go past a red stop condition.
 | Stage | Command | Time | What you get | Stop if |
 |---|---|---|---|---|
 | 0. No GPU | `python -m pytest -m "not gpu"` then `slotguard sim` | 2 min | The bound holding (and breaking under a violated assumption) on the simulator; simulated plots | a test fails |
-| 1. Probe | `slotguard probe` | 1 min | `capabilities.json`; one line per check P1 to P8 | P1, P3 (whole slot) or P4 fails, or P7 fails (no RAN preset qualifies even at `T = 1 ms`). P7 WARN is not a stop: it predicts that calibration will relax the timing, which it does by itself |
-| 2. Calibrate | `slotguard calibrate --tenant matmul` | 3 to 10 min | `calib.json`: RAN preset and timing (presets are tried smallest first; relaxed to `T = 1 ms`, `D = 3 ms` if none qualifies at 0.5 ms), `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, feasibility line | calibration infeasible (no preset qualifies even at `T = 1 ms`), or disturbance rate above 1e-3 |
+| 1. Probe | `slotguard probe` | 1 min | `capabilities.json`; one line per check P1 to P8 | P1, P3 (whole slot) or P4 fails, or P7 fails (no RAN preset meets the guarantee conditions at any timing). P7 WARN is not a stop: it predicts that calibration will relax the timing, which it does by itself |
+| 2. Calibrate | `slotguard calibrate --tenant matmul` | 3 to 10 min | `calib.json`: RAN preset and timing (presets are tried smallest first; relaxed to `T = 1 ms`, `D = 3 ms`, then `T = 2 ms`, `D = 6 ms`, if none meets the guarantee conditions), `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, feasibility line | calibration infeasible (the message lists the service-time percentiles per preset and timing), or a failed check |
 | 3. Demo | `slotguard demo` | under 10 min | `runs/<id>/plots/demo.png` for `alone`, `naive`, `naive_xproc`, `prio`, `chunk`, `static_tdm`, `slotguard-b0` from 10 s blocks | neither `naive` nor `naive_xproc` separates from `alone`: stop and rethink |
 | 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, five plots | session INCONCLUSIVE: fix the environment and repeat |
 | 5. Other tenants | `slotguard run --tenant mlp`, `slotguard run --tenant memcpy` | about 50 min each | Per-tenant results | as stage 4 |
@@ -146,8 +152,13 @@ Notes on the environment:
   because an inherited `INTEL` setting makes a child that imports PyTorch abort ("incompatible with
   libgomp.so.1"). If you start Python children of your own, export `MKL_THREADING_LAYER=GNU`.
 - RAN presets, smallest first: `XXS` (front end only: OFDM demodulation, channel estimation,
-  equalisation), `XS` (all five stages, one decoder iteration), `S`, `M`, `L`. Calibration chooses
-  the largest preset with `C_1 + J_1 <= calib.preset_load * T` (default 0.5); `ran.preset` fixes one.
+  equalisation), `XS` (all five stages, one decoder iteration), `S`, `M`, `L`. A preset must meet
+  the *guarantee conditions* `(1 + rho) * C_1 <= T` (assumption A4) and
+  `(1 + rho) * (C_1 + J_1) <= D`; among those, calibration prefers the largest whose *typical* slot
+  leaves room for AI work, `p50(R) <= calib.preset_load * T` (default 0.5). If no preset passes the
+  load rule, the smallest one that meets the guarantee conditions is used and the output says that
+  little time is left for AI. The timing is relaxed only when the guarantee conditions fail.
+  `ran.preset` fixes one preset.
 - "dispatcher scheduling class: other" means `SCHED_FIFO` was not permitted (the usual case for an
   unprivileged user under WSL2). The run is valid; the class is recorded in `meta.json`. To allow
   it for one shell: `sudo prlimit --pid $$ --rtprio=10:10` (kernel 6.12 or later only; the request
@@ -174,10 +185,13 @@ episode test alone cannot separate from the floor).
 - `r_k = t0 + k*T`: nominal release (absolute, no drift; the dispatcher busy-spins).
 - Jitter `J_k`: release to the return of the slot's launch call. Execution span `X_k`: launch-call
   return to completion detection. Response `R_k = J_k + X_k`, the primary metric; completion is
-  detected at most one loop iteration late, so `R_k` is conservative. `G_k` (CUDA events) is a
-  cross-check: the level of `X_k - G_k` in the RAN-alone blocks is the platform's launch latency
-  and is only reported (it is inside `C_hat`); its spread (p99 minus p50) and its drift between
-  blocks must stay below `analysis.xg_spread_us`.
+  detected at most one loop iteration late, so `R_k` is conservative. Service time `S_k`: completion
+  detection minus the later of the slot's launch and its predecessor's completion. `S_k` is what
+  the execution bound `C_hat` bounds; `X_k` also contains the time queued behind the previous slot,
+  so one long slot gives a run of long `X_k` but one long `S_k`. `G_k` (CUDA events) is a
+  cross-check: `X_k - G_k` in the RAN-alone blocks is the platform's launch latency; its level and
+  its spread are reported (both are inside `C_hat`), and the drift of its p50 and of its p99
+  between blocks must stay below `analysis.xg_spread_us`.
 - Miss: `R_k > D`, or the slot was dropped (more than 8 slots outstanding), or unfinished. Every
   result is also evaluated at the tight deadline `D' = T`. Dropped and unfinished slots are censored
   (`+inf`), never left out.
@@ -186,8 +200,15 @@ episode test alone cannot separate from the floor).
 - Platform floor: the RAN running alone, bracketing every repetition and in a 10-minute soak. A
   session is INCONCLUSIVE if the floor is too noisy. The scheduler's claim is "no worse than the floor,
   and zero when the floor is zero".
-- Disturbance rule: in calibration, samples above `k_out * p99.9` (default 2) are counted and
-  excluded from the maxima; their rate is reported, and above 1e-3 the session is INCONCLUSIVE.
+- Disturbance rule: every bound is a declared quantile of the measured samples (`calib.quantile`,
+  default p99.9) times `1 + rho`. Samples above the quantile are platform disturbances by
+  declaration; their rate is at most `1 - quantile` in calibration and is measured again in every
+  block (`n_exceed_c`, bound violations), with the RAN alone and with the scheduler. The claim is
+  therefore: the response-time bound holds except at the disturbance rate of the RAN running alone,
+  and the scheduler adds nothing to that rate. A disturbance costs a deadline only if it is longer
+  than the slack `D - C_hat - J_hat - beta`, which at `beta = 0` is the slack of the RAN alone.
+  `calib.quantile: 100` selects the older rule (maximum after excluding samples above
+  `k_out * p99.9`).
 - Stall flags: a gap of more than 100 us between dispatcher loop iterations (not explained by a
   launch call) flags every slot outstanding or released during it. Flagged slots are never removed;
   counts are reported with and without them.
@@ -204,9 +225,11 @@ episode test alone cannot separate from the floor).
   deadline. The tight-deadline column narrows this gap but does not close it. On the target laptop
   the smallest presets are a front end without a decoder, because per-kernel overhead under WSL2
   makes the full pipeline longer than a 0.5 ms period.
-- **Measured, not proven, bounds.** An observed maximum plus a margin is not a worst case, samples
-  classified as disturbances are excluded by a declared rule, and a ten-minute soak cannot exclude
-  rare events.
+- **Measured, not proven, bounds.** A quantile plus a margin is not a worst case: by construction
+  up to 0.1 % of the RAN-alone slots exceed it, and nothing in this study bounds how long such a
+  disturbance can be. A ten-minute soak cannot exclude rare events. "Strong guarantee" here means
+  that the scheduler provably adds no blocking beyond `beta` under its stated assumptions, not that
+  the platform never misses.
 - **Results are relative to a noisy platform.** Where the RAN alone already misses or exceeds the
   bound, the scheduler can only be shown to add nothing.
 - **Only one existing knob is really tested:** stream priorities as PyTorch exposes them. MIG and MPS

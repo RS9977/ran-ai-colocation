@@ -30,6 +30,8 @@ class SimSpec:
     slow_factor: float = 1.0
     slow_from: int | None = None  # chunk ordinal from which slow_factor applies
     seed: int = 0
+    ran_tail: tuple | None = None  # (probability, lo_us, hi_us): a platform disturbance that
+    #                                adds to the service time of a RAN slot (own random stream)
 
 
 class SimBackend:
@@ -42,6 +44,7 @@ class SimBackend:
         self.spec = spec
         self.n_rungs = len(spec.ai_service_us)
         self._rng = random.Random(spec.seed)
+        self._tail_rng = random.Random(spec.seed + 7919)
         self._arrival: list[int] = []
         self._service: list[int] = []
         self._start: list[int] = []
@@ -72,6 +75,9 @@ class SimBackend:
         now = self.clock.peek()
         self._settle(now)
         svc = self._draw(self.spec.ran_service_us[level])
+        tail = self.spec.ran_tail
+        if tail and self._tail_rng.random() < tail[0]:
+            svc += int(self._tail_rng.uniform(tail[1], tail[2]) * 1000)
         if self.spec.overlap_penalty and (self._pending_ai or self._ai_busy_until > now):
             svc = int(svc * (1.0 + self.spec.overlap_penalty))
         return self._enqueue(svc, True)

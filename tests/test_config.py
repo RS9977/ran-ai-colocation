@@ -47,7 +47,9 @@ def _bad(tmp_path, patch, key):
     (lambda d: d["tenants"]["matmul"].update(rungs=[16, 16, 32]), "tenants.matmul.rungs"),
     (lambda d: d["tenants"]["mlp"].update(rungs=[0, 64]), "tenants.mlp.rungs"),
     (lambda d: d["calib"].update(k_out=0.5), "calib.k_out"),
-    (lambda d: d["calib"].update(preset_load=0.9), "calib.preset_load"),
+    (lambda d: d["calib"].update(preset_load=1.5), "calib.preset_load"),
+    (lambda d: d["calib"].update(quantile=50), "calib.quantile"),
+    (lambda d: d["calib"].update(quantile=100.5), "calib.quantile"),
     (lambda d: d["calib"].update(preset_load=0), "calib.preset_load"),
     (lambda d: d["analysis"].update(xg_spread_us=0), "analysis.xg_spread_us"),
     (lambda d: d["modes"]["slotguard"].update(beta_us=[0, -5]), "beta_us"),
@@ -86,6 +88,7 @@ def test_resolve_betas_and_rungs():
 def test_new_keys_defaults_and_presets(tmp_path):
     c = load_config(None)
     assert c.calib.preset_load == 0.5 and c.analysis.xg_spread_us == 50
+    assert c.calib.quantile == 99.9
     p = tmp_path / "c.yaml"
     p.write_text("ran: {preset: XXS}\ncalib: {preset_load: 0.8}\n"
                  "analysis: {xg_spread_us: .inf}\n")

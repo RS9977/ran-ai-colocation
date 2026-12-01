@@ -49,6 +49,7 @@ class RanCfg:
 class CalibCfg:
     rho: float = 0.25
     k_out: float = 2.0
+    quantile: float = 99.9
     ran_slots: int = 100000
     chunk_reps: int = 2000
     rehearsal_s: float = 30
@@ -264,10 +265,12 @@ def validate(cfg: Config) -> None:
         v = getattr(c, name)
         if not _num(v) or v <= 0:
             raise ConfigError(f"calib.{name} must be positive, got {v!r}")
-    # C_hat = (1 + rho) * C_1 at least, so a load above 1 / (1 + rho) cannot satisfy A4.
-    if not _num(c.preset_load) or not 0 < c.preset_load <= 1.0 / (1.0 + c.rho) + 1e-9:
-        raise ConfigError(f"calib.preset_load must be in (0, 1 / (1 + rho)] = (0, "
-                          f"{1.0 / (1.0 + c.rho):.3f}], got {c.preset_load!r}")
+    if not _num(c.quantile) or not 90 <= c.quantile <= 100:
+        raise ConfigError(f"calib.quantile must be a percentile in [90, 100] (100 = maximum "
+                          f"after the k_out rule), got {c.quantile!r}")
+    # preset_load bounds the *typical* busy fraction of the period, p50(R) / T.
+    if not _num(c.preset_load) or not 0 < c.preset_load <= 1.0:
+        raise ConfigError(f"calib.preset_load must be in (0, 1], got {c.preset_load!r}")
     for tn in TENANT_NAMES:
         _check_rungs(getattr(cfg.tenants, tn).rungs, f"tenants.{tn}.rungs")
     m = cfg.modes

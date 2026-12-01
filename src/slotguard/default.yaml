@@ -16,11 +16,15 @@ ran:
   priority: -3            # used by prio, static_tdm, slotguard; 0 elsewhere
 calib:
   rho: 0.25
-  k_out: 2.0              # disturbance rule; .inf = plain maximum
+  quantile: 99.9          # disturbance rule: bounds are this percentile of the samples (times
+                          # 1 + rho); samples above it are platform disturbances, rate reported.
+                          # 100 = maximum after the k_out rule
+  k_out: 2.0              # only with quantile: 100; .inf = plain maximum
   ran_slots: 100000       # 20000 with --short
   chunk_reps: 2000        # 500 with --short
   rehearsal_s: 30         # 10 with --short
-  preset_load: 0.5        # a preset qualifies if C_1 + J_1 <= preset_load * T
+  preset_load: 0.5        # room for AI: prefer the largest preset with p50(R) <= preset_load * T
+                          # (the guarantee conditions are (1+rho) C_1 <= T, (1+rho)(C_1+J_1) <= D)
 tenants:
   matmul: {n: 2048, rungs: [16, 32, 64, 128, 256, 512, 1024, 2048]}
   mlp:    {d_in: 256, hidden: 512, d_out: 16, lr: 0.01, rungs: [64, 256, 1024, 4096]}
@@ -39,7 +43,7 @@ experiments:
   variable_load_pattern: "DDDDU"          # E6
 analysis:
   episode_gap_slots: 16
-  xg_spread_us: 50          # max p99 - p50 (and drift of p50) of X - G in alone blocks
+  xg_spread_us: 50          # max drift of the p50 and of the p99 of X - G between alone blocks
 memory:
   cap_gib: 1.5              # PyTorch allocator only
   min_free_gib: 2.2

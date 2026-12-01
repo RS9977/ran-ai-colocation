@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 
 from slotguard.backend_sim import PRESET_SCALE
-from slotguard.calibrate import calibrate, scan_presets, select_preset
+from slotguard.calibrate import (alone_stats, assess, calibrate, scan_presets, select_preset,
+                                 timing_ladder)
 from slotguard.dispatcher import run_block
 from slotguard.errors import CalibrationInfeasible
 from slotguard.experiment import make_session, sim_config
@@ -12,7 +13,8 @@ CALIB_KEYS = ["schema", "created", "tenant", "short", "simulated", "timing", "ra
               "c_rehearsal_us", "c_hat_us", "j_hat_us", "eps_c", "eps_j", "n_stall_excluded",
               "rungs", "w1_us", "l1_us", "w_hat_us", "l_hat_us", "rehearsed", "eps_w",
               "beta_max_us", "gap_us", "static_rung", "feasibility", "rho", "k_out", "guard_us",
-              "cpu_guard_us", "checks", "note"]
+              "cpu_guard_us", "checks", "note", "quantile", "eps_target", "eps_c_margin",
+              "r_p50_us", "typical_gap_us", "load_ok", "preset_load"]
 
 
 @pytest.fixture(scope="module")
@@ -29,17 +31,23 @@ def test_calib_keys(sim_calib):
     assert set(c["timing"]) == {"period_us", "deadline_us", "tight_deadline_us", "relaxed"}
     assert set(c["ran"]) == {"preset", "n_kernels", "substitutions", "presets"}
     for p in c["ran"]["presets"].values():
-        assert set(p) == {"c1_us", "j1_us", "p50_us", "p999_us", "max_us", "eps_c", "qualifies"}
-    assert set(c["checks"]) == {"a4_c_hat_le_period", "eps_c_ok"}
+        assert {"c1_us", "j1_us", "p50_us", "p99_us", "p999_us", "p9999_us", "max_us",
+                "r_p50_us", "eps_c", "n_queued", "a4_ok", "deadline_ok", "load_ok", "guarantee",
+                "qualifies"} == set(p)
+    assert set(c["checks"]) == {"a4_c_hat_le_period", "bound_le_deadline", "eps_c_ok"}
+    assert all(c["checks"].values())
+    assert c["quantile"] == 99.9 and c["eps_target"] == pytest.approx(1e-3)
     assert c["note"] == "measurement-based bounds, not proven worst cases"
     assert c["simulated"] is True and c["tenant"] == "matmul"
     assert len(c["w_hat_us"]) == len(c["rungs"]) == len(c["rehearsed"]) == 8
+    assert "typical free time per period" in c["feasibility"]
 
 
 def test_preset_selected_and_bound_covers_alone(sim_calib):
     s, c = sim_calib
-    assert c["ran"]["preset"] == "M"            # L does not fit 0.5 T with the stand-in costs
-    assert c["timing"]["relaxed"] is False
+    assert c["ran"]["preset"] == "M"            # L: the typical slot takes more than 0.5 T
+    assert c["ran"]["presets"]["L"]["guarantee"] and not c["ran"]["presets"]["L"]["load_ok"]
+    assert c["timing"]["relaxed"] is False and c["load_ok"] is True
     assert c["checks"]["a4_c_hat_le_period"]
     log = run_block(s.backend_for(False), s.clock, NoAI(), n_slots=2000, period_ns=500_000)
     X = (log.s_done_ns - log.s_submit_done_ns) / 1000.0
@@ -48,53 +56,102 @@ def test_preset_selected_and_bound_covers_alone(sim_calib):
     assert c["rehearsed"][0] and not c["rehearsed"][-1]
 
 
-def test_smaller_preset_avoids_relaxation(cfg):
-    def slow(spec, preset):                  # S, M, L too slow for T = 500 us; XXS and XS fit
-        sc = PRESET_SCALE[preset]
-        spec.ran_service_us[0] = (380 * sc, 400 * sc)
+def _scaled(lo, hi, floor=0.0):
+    def fn(spec, preset):
+        sc = max(PRESET_SCALE[preset], floor)
+        spec.ran_service_us[0] = (lo * sc, hi * sc)
         return spec
-    s = make_session(sim_config(cfg), "matmul", "sim", sim_spec_fn=slow)
+    return fn
+
+
+def test_smaller_preset_avoids_relaxation(cfg):
+    # XXS and XS fit half a period; S does not (typical load), M and L are never measured
+    s = make_session(sim_config(cfg), "matmul", "sim", sim_spec_fn=_scaled(380, 400))
     calib = calibrate(s, short=True)
     assert calib["timing"]["relaxed"] is False and calib["timing"]["period_us"] == 500
     assert calib["ran"]["preset"] == "XS" and list(calib["ran"]["presets"]) == ["XXS", "XS", "S"]
 
 
+def test_load_rule_is_a_preference_not_a_condition_of_the_guarantee(cfg, capsys):
+    # the smallest preset needs 266 to 280 us of a 500 us period: more than half of it, but
+    # (1 + rho) * C_1 <= T and the bound is far below D. The timing is NOT relaxed.
+    s = make_session(sim_config(cfg), "matmul", "sim", sim_spec_fn=_scaled(380, 400, 0.7))
+    calib = calibrate(s, short=True)
+    assert calib["timing"]["relaxed"] is False and calib["timing"]["period_us"] == 500
+    assert calib["ran"]["preset"] == "XXS" and list(calib["ran"]["presets"]) == ["XXS"]
+    assert calib["load_ok"] is False and all(calib["checks"].values())
+    assert calib["c_hat_us"] + calib["j_hat_us"] <= 1500
+    assert "not the typical-load rule" in capsys.readouterr().out
+
+
 def test_relaxation_triggers(cfg):
-    def slow(spec, preset):                  # even the smallest preset is too slow for 500 us
-        sc = max(PRESET_SCALE[preset], 0.7)
-        spec.ran_service_us[0] = (380 * sc, 400 * sc)
-        return spec
+    # even the smallest preset breaks A4 at T = 500 us ((1 + rho) * 434 us > 500 us)
     c = sim_config(cfg)
-    s = make_session(c, "matmul", "sim", sim_spec_fn=slow)
+    s = make_session(c, "matmul", "sim", sim_spec_fn=_scaled(600, 620, 0.7))
     calib = calibrate(s, short=False)
     assert calib["timing"]["relaxed"] is True
     assert calib["timing"]["period_us"] == 1000 and calib["timing"]["deadline_us"] == 3000
-    assert calib["ran"]["preset"] in ("S", "M")
+    assert calib["ran"]["preset"] == "S"
     # the scan runs smallest first and stops at the first preset that does not qualify
     ps = calib["ran"]["presets"]
-    assert list(ps)[0] == "XXS"
-    assert [p for p, m in ps.items() if not m["qualifies"]] in ([], [list(ps)[-1]])
+    assert list(ps) == ["XXS", "XS", "S", "M"] and not ps["M"]["qualifies"]
+    assert ps["M"]["guarantee"] and not ps["M"]["load_ok"]
+
+
+def test_last_resort_timing(cfg, capsys):
+    def slow(spec, preset):
+        spec.ran_service_us[0] = (1100, 1150)
+        return spec
+    s = make_session(sim_config(cfg), "matmul", "sim", sim_spec_fn=slow)
+    calib = calibrate(s, short=True)
+    t = calib["timing"]
+    assert (t["period_us"], t["deadline_us"], t["tight_deadline_us"]) == (2000, 6000, 2000)
+    assert t["relaxed"] is True
+    out = capsys.readouterr().out
+    assert "relaxing timing to T = 1000 us" in out and "relaxing timing to T = 2000 us" in out
 
 
 def test_infeasible_raises(cfg):
     def hopeless(spec, preset):
-        spec.ran_service_us[0] = (900, 1000)
+        spec.ran_service_us[0] = (2500, 2600)
         return spec
     s = make_session(sim_config(cfg), "matmul", "sim", sim_spec_fn=hopeless)
     with pytest.raises(CalibrationInfeasible) as e:
         calibrate(s, short=False)
     msg = str(e.value)
     assert "preset XXS" in msg and "preset XS" not in msg       # scan stopped at the smallest
-    assert "0.5 * T" in msg and "checklist" in msg
+    assert "T = 500 us" in msg and "T = 2000 us" in msg and "checklist" in msg
+    assert "p99.9 of the service time" in msg and "calib.quantile" in msg
 
 
-def test_select_preset_pure():
-    m = {"S": {"c1_us": 100, "j1_us": 20}, "M": {"c1_us": 200, "j1_us": 40},
-         "L": {"c1_us": 300, "j1_us": 40}}
-    assert select_preset(m, 500) == "M"
-    assert m["L"]["qualifies"] is False and m["S"]["qualifies"] is True
-    assert select_preset({"S": {"c1_us": 400, "j1_us": 20}}, 500) is None
-    assert np.isfinite(m["S"]["c1_us"])
+def test_timing_ladder():
+    t = {"period_us": 500.0, "deadline_us": 1500.0, "tight_deadline_us": 500.0, "relaxed": False}
+    assert [x["period_us"] for x in timing_ladder(t)] == [500, 1000, 2000]
+    assert [x["relaxed"] for x in timing_ladder(t)] == [False, True, True]
+    assert [x["period_us"] for x in timing_ladder(dict(t, period_us=1000.0))] == [1000, 2000]
+    assert [x["period_us"] for x in timing_ladder(dict(t, period_us=4000.0))] == [4000]
+
+
+def test_assess_and_select_preset_pure():
+    def m(c1, j1, r50):
+        return {"c1_us": c1, "j1_us": j1, "r_p50_us": r50}
+    ms = {"S": m(150, 20, 120), "M": m(300, 40, 230), "L": m(390, 40, 300)}
+    assert select_preset(ms, 500, 1500) == "M"
+    assert ms["S"]["qualifies"] and ms["M"]["qualifies"]
+    assert ms["L"]["guarantee"] and not ms["L"]["load_ok"] and not ms["L"]["qualifies"]
+    # the report-2 shape: a tail far above the median. A4 fails at 500 us, holds at 1000 us.
+    tail = m(520, 170, 217)
+    assert assess(dict(tail), 500, 1500)["a4_ok"] is False
+    assert select_preset({"XXS": dict(tail)}, 500, 1500) is None
+    assert select_preset({"XXS": dict(tail)}, 1000, 3000) == "XXS"
+    # guarantee met, typical load not: chosen as the fallback, flagged
+    tight = {"XXS": m(390, 40, 300)}
+    assert select_preset(tight, 500, 1500) == "XXS" and tight["XXS"]["load_ok"] is False
+    # bound above the deadline, or a dropped slot: no guarantee
+    assert assess(m(390, 900, 100), 500, 1500)["deadline_ok"] is False
+    assert assess(dict(m(100, 20, 100), n_dropped=3), 500, 1500)["guarantee"] is False
+    assert assess(m(float("inf"), 20, 100), 500, 1500)["guarantee"] is False
+    assert assess({"c1_us": 100, "j1_us": 20}, 500, 1500)["qualifies"] is True   # no p50: C + J
 
 
 def test_scan_presets_smallest_first_and_early_stop():
@@ -103,18 +160,18 @@ def test_scan_presets_smallest_first_and_early_stop():
 
     def measure(p):
         seen.append(p)
-        return {"c1_us": cost[p], "j1_us": 20}
-    choice, m = scan_presets(list(cost), measure, 1000, 0.5)
+        return {"c1_us": cost[p], "j1_us": 20, "r_p50_us": cost[p] + 20}
+    choice, m = scan_presets(list(cost), measure, 1000, 3000, 0.5)
     assert choice == "S" and seen == ["XXS", "XS", "S", "M"]       # L never measured
-    assert m["M"]["qualifies"] is False
+    assert m["M"]["qualifies"] is False and m["M"]["guarantee"] is True
     seen.clear()
-    choice, m = scan_presets(list(cost), measure, 500, 0.5)
+    choice, m = scan_presets(list(cost), measure, 500, 1500, 0.5)
     assert choice == "XS" and seen == ["XXS", "XS", "S"]
     seen.clear()
-    assert scan_presets(list(cost), measure, 200, 0.5)[0] is None and seen == ["XXS"]
+    assert scan_presets(list(cost), measure, 120, 360, 0.5)[0] is None and seen == ["XXS"]
     seen.clear()
-    assert scan_presets(list(cost), measure, 500, 0.8)[0] == "S"   # calib.preset_load
-    assert scan_presets(["M"], measure, 2000, 0.5)[0] == "M"       # a fixed ran.preset
+    assert scan_presets(list(cost), measure, 500, 1500, 0.8)[0] == "S"   # calib.preset_load
+    assert scan_presets(["M"], measure, 2000, 6000, 0.5)[0] == "M"       # a fixed ran.preset
 
 
 def test_preset_load_is_used_and_recorded(cfg):
@@ -122,3 +179,51 @@ def test_preset_load_is_used_and_recorded(cfg):
     c.calib.preset_load = 0.8
     calib = calibrate(make_session(c, "matmul", "sim"), short=True)
     assert calib["preset_load"] == 0.8 and calib["ran"]["preset"] == "L"
+
+
+# ------------------------------------------------- platform disturbances (second laptop run)
+
+def _tail(spec, preset):
+    spec.ran_tail = (6e-4, 1000.0, 1500.0)      # 0.06 % of the slots take 1 to 1.5 ms longer
+    return spec
+
+
+def test_one_disturbance_is_one_service_sample_not_a_run_of_queued_ones(cfg):
+    c = sim_config(cfg)
+    s = make_session(c, "matmul", "sim", sim_spec_fn=_tail)
+    s.use_preset("M")
+    log = run_block(s.backend_for(False), s.clock, NoAI(), n_slots=40000, period_ns=500_000)
+    X = (log.s_done_ns - log.s_submit_done_ns) / 1000.0
+    m = alone_stats(log, 2.0, 99.9, 0.25)
+    # every disturbed slot delays the three or four behind it, so the launch-to-completion span
+    # has more than 0.1 % of long samples and its p99.9 is a queueing delay ...
+    assert np.percentile(X, 99.9) > 400 and m["n_queued"] > 40
+    # ... while the service time has only the disturbed slots themselves above the bound
+    assert m["c1_us"] <= 160.5 and 2e-4 < m["eps_c"] <= 1e-3
+    assert m["max_us"] > 1000 and m["p50_us"] < 160 and 0 < m["eps_c_margin"] <= m["eps_c"]
+    # the rule that failed on the laptop (maximum of the spans after the k_out exclusion)
+    from slotguard.calibrate import robust_max
+    assert robust_max(X, 2.0)[0] > 500
+
+
+def test_calibration_with_disturbances_stays_feasible_and_bound_is_audited(cfg):
+    c = sim_config(cfg)
+    s = make_session(c, "matmul", "sim", sim_spec_fn=_tail)
+    calib = calibrate(s, short=False)
+    assert calib["timing"]["relaxed"] is False and calib["ran"]["preset"] == "M"
+    assert all(calib["checks"].values()) and 0 < calib["eps_c"] <= 1e-3
+    assert calib["c_hat_us"] <= 1.25 * 165 and calib["beta_max_us"] > 1000
+    # RAN alone: the bound C_hat + J_hat is exceeded at the disturbance rate, and (D = 3 T
+    # absorbs a 1.5 ms disturbance or not) the misses are the platform floor
+    log = run_block(s.backend_for(False), s.clock, NoAI(), n_slots=40000, period_ns=500_000)
+    R = (log.s_done_ns - log.s_release_ns) / 1000.0
+    viol = (R > calib["c_hat_us"] + calib["j_hat_us"]).mean()
+    assert 2e-4 < viol < 5e-3
+
+
+def test_maximum_rule_still_available(cfg):
+    c = sim_config(cfg)
+    c.calib.quantile = 100.0
+    calib = calibrate(make_session(c, "matmul", "sim"), short=True)
+    assert calib["quantile"] == 100.0 and calib["eps_target"] == 1e-3
+    assert calib["eps_c"] == 0.0 and all(calib["checks"].values())

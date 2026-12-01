@@ -6,7 +6,7 @@ from scipy.stats import binomtest
 
 from slotguard.analysis import (SUMMARY_COLUMNS, SessionData, clopper_pearson, episode_test,
                                 episodes, evaluate_claims, ols, percentile_censored, rule_of_three)
-from slotguard.calibrate import robust_max
+from slotguard.calibrate import bound_of, robust_max
 
 LITERAL_COLUMNS = [
     "run_id", "cond_id", "mode", "tenant", "rung", "beta_us", "pattern", "rep", "soak", "n_slots",
@@ -82,6 +82,22 @@ def test_robust_max():
     assert robust_max(x2, float("inf"))[0] == 6000.0
     small = np.concatenate([x[:500], [9999.0]])
     assert robust_max(small, 2.0)[0] == 9999.0          # < 1000 samples: no exclusion
+
+
+def test_bound_of_quantile_rule():
+    rng = np.random.default_rng(0)
+    x = np.concatenate([rng.uniform(100, 110, 9990), np.full(10, 5000.0)])   # 1e-3 disturbed
+    b, eps, n = bound_of(x, 99.9, 2.0)
+    assert b <= 110 and n == 10 and eps == pytest.approx(1e-3)
+    # the bound does not creep with the sample count the way a maximum does
+    assert bound_of(np.tile(x, 10), 99.9, 2.0)[0] == b
+    # one disturbance more than the declared rate: the bound must cover it
+    assert bound_of(np.concatenate([x, [5000.0, 5000.0]]), 99.9, 2.0)[0] == 5000.0
+    assert bound_of(x, 99.0, 2.0)[0] <= 110
+    assert bound_of(x, 100.0, 2.0) == robust_max(x, 2.0)        # quantile 100: the k_out rule
+    assert bound_of(x[:500], 99.9, 2.0)[0] == x[:500].max()     # few samples: the maximum
+    assert math.isinf(bound_of(np.concatenate([x, np.full(20, np.inf)]), 99.9, 2.0)[0])
+    assert math.isnan(bound_of(np.array([]), 99.9, 2.0)[0])
 
 
 # ------------------------------------------------------------------ claims on hand-built sessions
@@ -179,13 +195,44 @@ def test_xg_constant_offset_is_reported_not_judged():
     assert st["xg_spread"] == 20.0 and st["xg_drift"] == 0.0 and st["xg_limit"] == 50.0
 
 
-def test_xg_spread_or_drift_makes_session_inconclusive():
-    st = _with_xg([(20.0, 90.0)])             # varies within a block
-    assert st["status"] == "INCONCLUSIVE" and "spread" in st["reasons"][0]
-    st = _with_xg([(20.0, 30.0), (80.0, 90.0)])   # steady within blocks, drifts between them
-    assert st["status"] == "INCONCLUSIVE" and "drifts" in st["reasons"][0]
-    assert _with_xg([(20.0, 90.0)], {"_xg_spread_us": 100.0})["status"] == "OK"   # config key
-    assert _with_xg([(20.0, 90.0)], {"_xg_spread_us": float("inf")})["status"] == "OK"
+def test_xg_spread_is_reported_and_drift_makes_session_inconclusive():
+    # a launch latency with a tail (p99 far above p50), the same in every block: it is inside
+    # the calibrated quantile, so it is reported and not judged (second laptop run: 42 / 171 us)
+    st = _with_xg([(42.0, 171.0)])
+    assert st["status"] == "OK" and st["xg_spread"] == 129.0 and st["xg_drift99"] == 0.0
+    st = _with_xg([(20.0, 30.0), (80.0, 90.0)])   # the level drifts between blocks
+    assert st["status"] == "INCONCLUSIVE" and "p50" in st["reasons"][0]
+    st = _with_xg([(20.0, 60.0), (25.0, 140.0)])  # the tail drifts between blocks
+    assert st["status"] == "INCONCLUSIVE" and "p99 drifts" in st["reasons"][0]
+    two = [(20.0, 60.0), (25.0, 140.0)]
+    assert _with_xg(two, {"_xg_spread_us": 100.0})["status"] == "OK"   # config key
+    assert _with_xg(two, {"_xg_spread_us": float("inf")})["status"] == "OK"
+
+
+def test_failed_calibration_check_or_eps_makes_session_inconclusive():
+    def status(calib):
+        s = session()
+        s.calib = dict(s.calib, **calib)
+        return evaluate_claims([s])["sessions"][0]
+    st = status({"checks": {"a4_c_hat_le_period": False, "bound_le_deadline": True}})
+    assert st["status"] == "INCONCLUSIVE" and "A4" in st["reasons"][0]
+    st = status({"checks": {"a4_c_hat_le_period": True, "bound_le_deadline": False}})
+    assert st["status"] == "INCONCLUSIVE" and "C_hat + J_hat > D" in st["reasons"][0]
+    assert status({"eps_c": 5e-3})["status"] == "INCONCLUSIVE"
+    assert status({"eps_c": 5e-3, "eps_target": 1e-2})["status"] == "OK"   # calib.quantile: 99
+    assert status({"eps_c": 1e-3, "eps_target": 1e-3})["status"] == "OK"
+
+
+def test_service_time_excludes_queueing_behind_the_previous_slot():
+    from slotguard.analysis import service_us
+    # T = 500 us, ordinary service 190 us; slot 1 is hit by a 1500 us disturbance
+    sub = np.array([30, 530, 1030, 1530, 2030, 2530, 3030, 3530], np.int64) * 1000
+    done = np.array([220, 2030, 2220, 2410, 2600, 2790, -1, 3720], np.int64) * 1000
+    s = service_us(sub, done)
+    x = np.where(done >= 0, (done - sub) / 1000.0, np.inf)
+    assert x[1:6].tolist() == [1500.0, 1190.0, 880.0, 570.0, 260.0]   # one event, five long X
+    assert s.tolist() == [190.0, 1500.0, 190.0, 190.0, 190.0, 190.0, np.inf, 190.0]
+    assert service_us(np.zeros(0), np.zeros(0)).size == 0
 
 
 def test_xg_values_only_slots_launched_onto_an_empty_stream():

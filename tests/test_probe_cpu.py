@@ -43,25 +43,42 @@ def test_p7_passes_at_the_configured_timing(cfg, monkeypatch):
     d = r.data
     assert d["preset"] == "M" and d["relaxed"] is False and d["period_us"] == 500
     assert list(d["scans"][0]["presets"]) == list(RAN_PRESETS)       # L measured, did not fit
-    assert d["scans"][0]["presets"]["L"]["qualifies"] is False
+    big = d["scans"][0]["presets"]["L"]
+    assert big["qualifies"] is False and big["guarantee"] is True and big["load_ok"] is False
     assert "predicted choice: preset M at T = 500 us" in r.summary
     m = d["scans"][0]["presets"]["M"]
     assert m["misses"] == 0 and m["n_slots"] == 4000 and len(m["jitter_us"]) == 2
+    assert "A4 1.25 * C_1" in r.summary and "service p50/p99/p99.9/max" in r.summary
 
 
-def test_p7_predicts_relaxed_timing_when_no_preset_fits_500us(cfg, monkeypatch):
-    # every preset needs more than 0.5 * 500 us; at T = 1000 us the three smallest fit
-    r = _p7(cfg, monkeypatch, lambda p: (300 + 100 * PRESET_SCALE[p], 310 + 100 * PRESET_SCALE[p]))
+def test_p7_predicts_relaxed_timing_when_no_preset_meets_a4_at_500us(cfg, monkeypatch):
+    # (1 + rho) * C_1 > 500 us for every preset; at T = 1000 us the smaller ones qualify
+    r = _p7(cfg, monkeypatch, lambda p: (400 + 100 * PRESET_SCALE[p], 410 + 100 * PRESET_SCALE[p]))
     d = r.data
     assert r.status == "WARN" and d["relaxed"] is True and d["period_us"] == 1000
     assert list(d["scans"][0]["presets"]) == ["XXS"]                 # early stop at T = 500 us
-    assert d["preset"] in ("S", "M", "L") and "relaxes the timing" in r.action
+    assert d["scans"][0]["presets"]["XXS"]["a4_ok"] is False
+    assert d["preset"] in ("XS", "S", "M") and "relaxes the timing" in r.action
+
+
+def test_p7_typical_load_too_high_is_a_warning_not_a_failure(cfg, monkeypatch):
+    # the slot takes 300 of 500 us: the guarantee conditions hold, little room for AI work
+    r = _p7(cfg, monkeypatch, lambda p: (300 + 100 * PRESET_SCALE[p], 310 + 100 * PRESET_SCALE[p]))
+    d = r.data
+    assert r.status == "WARN" and d["relaxed"] is False and d["period_us"] == 500
+    assert d["preset"] == "XXS" and "the bound is unaffected" in r.action
+    assert "typical load too high" in r.summary
 
 
 def test_p7_overloaded_slot_is_reported_as_such(cfg, monkeypatch):
-    # the first laptop run: a slot longer than the period. Nothing qualifies, even relaxed.
+    # the first laptop run: a slot longer than the period. Only the last-resort timing fits.
     r = _p7(cfg, monkeypatch, lambda p: (1100, 1150))
-    assert r.status == "FAIL" and r.data["preset"] is None and len(r.data["scans"]) == 2
+    assert r.status == "WARN" and r.data["period_us"] == 2000 and len(r.data["scans"]) == 3
     m = r.data["scans"][0]["presets"]["XXS"]
-    assert m["n_dropped"] > 0 and m["misses"] > 3900
-    assert "no preset qualifies" in r.summary
+    assert m["n_dropped"] > 0 and m["misses"] > 3900 and m["guarantee"] is False
+
+
+def test_p7_fails_when_no_timing_fits(cfg, monkeypatch):
+    r = _p7(cfg, monkeypatch, lambda p: (2500, 2600))
+    assert r.status == "FAIL" and r.data["preset"] is None and len(r.data["scans"]) == 3
+    assert "no preset meets the guarantee conditions" in r.summary
