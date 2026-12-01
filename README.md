@@ -9,7 +9,7 @@ response time has an analytic bound whose assumptions are audited in every run.
 **Status:** GPU code paths are written but were developed without access to a GPU; run stages 1 to 3
 below to validate them on your machine. The simulator, the scheduler, the dispatcher loop and the
 analysis are tested on CPU (`python -m pytest -m "not gpu"`, `slotguard sim`). One session has
-been evaluated on the target laptop GPU, with claim C failing (see "Results"). The first probe on the target laptop showed that the default slot (preset
+been evaluated on the target laptop GPU, with claim C failing; a second, pre-registered session did not run, because its calibration found that the RAN alone did not hold the slot timing on this platform (see "Results"). The study is closed in this state (see "Status and what would come next"). The first probe on the target laptop showed that the default slot (preset
 `M`) needs about 570 us of GPU time, more than the 500 us period: its cost is set by its kernel
 count, not by its tensor sizes. Two smaller presets (`XS`, `XXS`) were added for that reason, and
 calibration decides by measurement which preset and which timing (0.5 ms / 1.5 ms, or relaxed to
@@ -115,6 +115,9 @@ relaxed the timing from 500 us because the smallest slot preset does not meet th
 500 or 1000 us), D = 6000 us, D' = 2000 us, keep-alive filler on, preset `XXS`, tenant `matmul`,
 2 x 20 s per condition, 5 min soaks. The generated report, `claims.json`, `summary.csv` and two
 figures are in [`results/run_a/`](results/run_a/) (report: [`RESULTS.md`](results/run_a/RESULTS.md)).
+The second session, registered below, did not run (see
+[Second session: outcome (not run)](#second-session-outcome-not-run)); all numbers in the tables
+are of the first session.
 
 | Claim | Result | Numbers |
 |---|---|---|
@@ -160,7 +163,8 @@ What this session supports, on this machine and at this timing:
   blocks (a block with 3207 host stalls) and none in the other.
 - Gated admission kept the median response at 318 to 347 us with 0 of 20000 misses at D for
   beta = 0 to 1000 us, at AI throughput 0.48 (beta = 0) to 0.89 (beta = 1000 us; two 20 s
-  blocks, the best of six settings, not yet tested on its own).
+  blocks, the best of six settings, not tested on its own: the second session, which contained a
+  soak at this setting, did not run).
 - At beta = 2000 and 3364 us one of two blocks each had misses (79 and 190) during a host-stall
   episode; the other had none at D.
 
@@ -177,13 +181,65 @@ What it does not support:
 - Reported only, not part of C-iii: with the load pattern DDDDU the `beta = 0` blocks had 140 of
   26180 chunks above `W_hat` (127 past the release).
 - One session, one machine; AI throughput ratios carry about +-0.1 of block-to-block variation (the
-  `ai_alone` reference blocks themselves are 0.95 and 1.05 of their mean).
+  `ai_alone` reference blocks themselves are 0.95 and 1.05 of their mean); the floor of the
+  platform itself differed between the two sessions of the same day (see
+  [Platform floor](#platform-floor)).
 
 The general limits of the method are listed under "Limitations".
 
+### Chunk audit detail of the first session (reported only)
+
+Section 7 of [`results/run_a/RESULTS.md`](results/run_a/RESULTS.md) breaks the chunk audit down
+per rung, per 10 s of each soak, and per block; it was generated from the block files of the first
+session without the GPU, after the run. No claim and no check uses it, and the observations below
+are descriptions, not tests.
+
+`slotguard-b0` soak (the block with 466 of the 476 overruns); durations in us, "past the release"
+counts overruns that ended after the next slot release:
+
+| rung | `W_hat` us | chunks | dur p50 / p99 / p99.9 us | above `W_hat` | rate | past the release | launch call p50 us, all / overruns |
+|---|---|---|---|---|---|---|---|
+| r32 | 786 | 639 | 332 / 1458 / 4175 | 16 | 2.5 % | 12 | 30.9 / 536 |
+| r64 | 843 | 987 | 310 / 1524 / 5758 | 34 | 3.4 % | 13 | 43.1 / 696 |
+| r128 | 977 | 8506 | 433 / 1089 / 1899 | 173 | 2.0 % | 51 | 31.0 / 574 |
+| r256 | 1396 | 145816 | 1002 / 1196 / 1581 | 243 | 0.17 % | 125 | 40.6 / 46.3 |
+
+- **By rung.** Rung 256 is 145816 of the 155948 chunks and has 243 of the 466 overruns (0.17 %,
+  above the declared 0.10 % on its own); its `W_hat` lies between the p99 and the p99.9 of its
+  duration in the soak, while in the two 20 s blocks its p99.9 was 1281 us and 5 of 20841 chunks
+  (0.024 %) exceeded it. Rungs 32 to 128 are 10132 chunks with 223 overruns (2.2 %), although
+  their `W_hat` is about twice their median duration or more; for these overruns the median launch
+  call took 536 to 696 us against 31 to 43 us over all chunks of the rung, which is not the case
+  for rung 256 (46 against 41 us).
+- **In time.** 212 of the 466 overruns fall into one 10 s bin (140 s), together with 5 of the 6
+  misses at D, 217 of the 264 misses at D', 415 stall-flagged slots (other bins: 3 to 78) and a
+  filler count of 7484 against 15160 to 19943 in the bins from 10 s on; the slot's median GPU span
+  in that bin was 376 us against 230 to 278 us in the other bins from 10 s on. The three bins with
+  the most overruns hold 248 of 466.
+- **Outside that bin the limit was still exceeded:** 254 overruns in 151641 chunks (0.17 %). The
+  failed check is therefore not explained by the one disturbance.
+- **The RAN alone had the same kind of episode.** In the `alone` soak all 12 misses at D and 164 of
+  the 352 misses at D' are in the two bins at 20 and 30 s, which have 277 and 189 stall-flagged
+  slots (other bins: 38 to 209).
+- **Mixed load pattern (reported only, as before).** In the `slotguard-b0-pDDDDU` blocks rungs 32,
+  64, 128 and 256 overran at 1.1 %, 1.4 %, 5.0 % and 0.11 % (16, 31, 69 and 24 chunks), with a
+  median launch call of the overruns of 52 to 66 us and 127 of the 140 overruns past the next
+  release.
+- **Chunks planned to cross a release** are not judged against `W_hat`. Reported only: of those, 40
+  of 19945 at `beta = 500 us` and 9 of 26183 at `beta = 1000 us` ended after `r_next + beta`.
+- **Clock per block** (table 7c) is read with the GPU idle and shows 210 MHz at the start of 43 of
+  the 48 blocks; it does not show the clock under load. The median GPU span of the four regular
+  `alone` blocks was 208, 246, 225 and 275 us.
+
+Read together: the limits `W_hat`, measured offline in a short calibration, were exceeded in
+sustained operation for the most used rung, by slow launch calls for the small rungs, and during a
+disturbance that also hit the RAN alone. This describes one soak; it was looked at after the run
+and changes no result.
+
 ### Second session: protocol, fixed before the run
 
-This commit is the registration of the protocol: it is public before the second session runs.
+Commit `76b20e9` is the registration of this protocol: it was pushed at 2026-12-01T20:24:51Z,
+before the first GPU command of the second session (20:31:54Z). The text below is unchanged.
 
 - Purpose: repeat the procedure once, and test `beta = 1000 us` over a soak. The results of the
   first session above stay as published whatever the second session gives.
@@ -213,6 +269,62 @@ This commit is the registration of the protocol: it is public before the second 
   is run for this README.
 - Differences from the first session: chunk sweep reduced to rungs 128, 256 and 512; betas 0 and
   1000 only; a third soak (`beta = 1000 us`); timing pinned instead of relaxed by the calibration.
+
+### Second session: outcome (not run)
+
+**Not run: the calibration did not accept the registered timing, because the RAN alone, with no
+AI work on the GPU, violated the slot timing.** The protocol provides for this case ("if the
+calibration does not accept that timing, no session is run and that is reported"); nothing was
+rerun, no second calibration was made, no timing was relaxed, and no rule was changed. GPU time
+used: 4 min 11 s.
+
+What the calibration measured (T = 2000 us, D = 6000 us, preset `XXS`, keep-alive on, RAN alone):
+101000 slots (1000 warm-up); 184 slots dropped in 2 episodes, none in the warm-up, none after a
+CPU stall; cause reported by the tool for the first episode: `gpu_wait` (at 17.060 s; the head
+slot waited 24160 us to start on the GPU, response 24713 us, GPU span 504 us); worst response in
+the block 373470 us (373 ms, 62 times D); largest service time 24662.1 us. The rest of the block
+was ordinary: service time p50 / p99 / p99.9 / p99.99 = 201.1 / 356.1 / 630.5 / 1258.7 us,
+`C_1` = 630.5 us, `J_1` = 861.5 us, median response 273.5 us; condition A4 and the bound against D
+were met. The calibration requires in addition that the RAN-alone block drops no slot; that
+condition failed, and with the timing pinned there was no further timing to try. The same rule
+accepted T = 2000 us in the calibration of the first session. 1154 host stalls (580 slots flagged)
+were recorded in the block; the clock readout after the block timed out (10 s); maximum
+temperature 78 C. Nothing is known about the cause beyond `gpu_wait`; the environment checklist
+was the same as for the first session. Complete output:
+[`docs/session_b_calibration.txt`](docs/session_b_calibration.txt).
+
+How the registered reading applies:
+
+- The reading fixed before the run names two cases for check C-iii: it fails again, or it passes.
+  Neither occurred. C-iii was not evaluated in the second session, so the count is neither "two of
+  two" nor "one of two": the chunk-bound assumption failed in the one session in which it was
+  evaluated.
+- Claim C stays FAIL. Claims A and B stay results of one session. The second session neither
+  replicates nor contradicts any number of the first.
+- The `beta = 1000 us` soak did not run; that setting remains two 20 s blocks, the best of six
+  settings.
+- The second session is evidence about one thing only, the platform floor (next subsection). It is
+  not evidence about the scheduler in either direction.
+- As registered, no further session is run for this README.
+
+### Platform floor
+
+| RAN alone, T = 2000 us, D = 6000 us, keep-alive on | slots measured | missed D or dropped | worst response |
+|---|---|---|---|
+| first session (4 blocks of 20 s and the 5 min soak) | 190000 | 12 | 13260 us |
+| second session (calibration block) | 100000 | 184 (dropped) | 373470 us |
+
+Both rows are the same machine, the same day, the same settings and no AI work. The bound used in
+this study is a declared quantile (p99.9) plus a margin; it says nothing about how long an event
+beyond the quantile lasts, and the events observed here lasted up to 13 ms and 373 ms.
+Consequences:
+
+- On this platform no scheduler, and not the RAN alone, supports a statement of the form "no
+  deadline is missed".
+- Every result of the first session is relative to a floor that was not stationary between the
+  sessions, and describes the hour in which it was measured.
+- A response-time guarantee would have to be established on a platform whose RAN-alone floor is
+  first shown to be free of such events over a long run.
 
 ## Quick start: staged run plan
 
@@ -450,7 +562,10 @@ is needed and whether it works.
   that the scheduler provably adds no blocking beyond `beta` under its stated assumptions, not that
   the platform never misses.
 - **Results are relative to a noisy platform.** Where the RAN alone already misses or exceeds the
-  bound, the scheduler can only be shown to add nothing.
+  bound, the scheduler can only be shown to add nothing. On this platform the floor itself was not
+  stable: 12 of 190000 slots missed D with the RAN alone in the first session (worst response
+  13 ms), and in the calibration of the second session the RAN alone dropped 184 of 100000 slots
+  with a worst response of 373 ms; see "Platform floor".
 - **Only one existing knob is really tested:** stream priorities as PyTorch exposes them. MIG and MPS
   are not available on the machine; green contexts probably cannot be driven from this stack.
 - **Cooperative AI tenant in the same process.** A real co-tenant is a separate, unmodified process;
@@ -473,21 +588,63 @@ is needed and whether it works.
 - **One GPU, one machine, one driver version.**
 - **Offline chunk limits did not hold.** In the first session 476 of 187165 chunks (0.25 %) ran
   longer than their calibrated `W_hat` against a declared 0.10 %, 466 of them in the 5 min soak, so
-  check C-iii failed; see "Results".
+  check C-iii failed; see "Results". The overruns were not confined to one disturbance (0.17 %
+  outside the most disturbed 10 s of the soak) and differ by rung; see "Chunk audit detail of the
+  first session".
+- **One evaluated session.** The registered second session did not run; nothing here is
+  replicated, and `beta = 1000 us` was measured for 40 s in total.
 
-## What a real deployment would need
+## Status and what would come next
 
-1. A real PUSCH pipeline (cuPHY / pyAerial, or a Sionna-based receiver) with per-slot load known one
+**Status.** Closed. Two sessions were planned on the laptop; one was evaluated, one did not run. No
+further run is planned on this machine.
+
+Shown, on one laptop GPU under WSL2, at T = 2000 us, in one session:
+
+- Unmanaged co-location breaks the slot deadline (19990 of 20000 slots in-process, 3663 of 20000
+  across processes); stream priorities do not help (20000 of 20000).
+- Gated admission kept the median response at 318 to 347 us with 0 of 20000 misses at D at AI
+  throughput 0.48 (`beta = 0`) to 0.89 (`beta = 1000 us`), and in a 5 min soak at `beta = 0` the
+  RAN was not worse than alone by the tool's tests (6 against 12 misses of 150000).
+- Fixed chunking also met D for rungs 16 to 128 and 512, at a median response of 441 to 2345 us
+  against 315 us.
+
+Not shown:
+
+- A response-time bound (the chunk-bound assumption failed its audit; the deadlines held through
+  unused slack at a relaxed timing).
+- "No miss".
+- An advantage over the RAN alone.
+- An advantage of the dynamic rule over a static reservation (degenerate here).
+- A replication.
+- Anything at the 0.5 ms slot, with a real L1, across processes for the scheduler, or against MPS,
+  MIG or green contexts.
+
+**What would come next.**
+
+1. A platform whose floor is measured first: native Linux, the dispatcher in C++ on an isolated
+   core in a real-time scheduling class (`SCHED_FIFO`), fixed GPU clocks, no display on the GPU.
+   Gate before any co-location experiment: the RAN alone drops no slot and misses no deadline at
+   the real timing over a long run (hours, not minutes).
+2. A real PUSCH pipeline (cuPHY / pyAerial, or a Sionna-based receiver) with per-slot load known one
    slot ahead from the MAC schedule.
-2. The dispatcher outside the tenant process: a C++ admission service on an isolated core, tenants
+3. The dispatcher outside the tenant process: a C++ admission service on an isolated core, tenants
    under MPS that request a time budget before each chunk.
-3. Bounded AI kernels without hand rewriting: a compiler pass that splits long kernels or inserts
+4. Chunk limits that are not a one-off offline measurement: `W_hat` estimated in situ and tracked
+   online with a declared coverage, with a bounded fallback (no overlap, or no admission for a
+   number of slots) on an overrun or on a detected platform disturbance. The first session shows
+   why: limits from a short calibration did not hold over five minutes.
+5. Bounded AI kernels without hand rewriting: a compiler pass that splits long kernels or inserts
    yield points, so that `W_hat` is enforced by construction rather than measured.
-4. Temporal gating for the RAN's critical window combined with spatial sharing (green contexts) for
+6. Temporal gating for the RAN's critical window combined with spatial sharing (green contexts) for
    the rest, with a measured memory-bandwidth interference term.
-5. Probabilistic execution-time bounds (extreme-value analysis) and a bound on miss probability per
+7. Probabilistic execution-time bounds (extreme-value analysis) and a bound on miss probability per
    hour of operation.
-6. Several AI tenants with priorities and budgets, shedding the lowest priority first.
+8. Several AI tenants with priorities and budgets, shedding the lowest priority first.
+
+Any such study should register its protocol before the run, as done here, and use several sessions
+with RAN-alone and co-located blocks interleaved, so that time and condition are not confounded (in
+the soaks of the first session they are: the order was fixed).
 
 ## Hardware and software
 

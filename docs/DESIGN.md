@@ -1428,7 +1428,7 @@ about 8 min; `-k "keepalive_free or start_event"` about 1 min.
 6. Try it without a GPU: `slotguard sim`.
 7. How it is measured: definitions, platform floor, disturbance rule, stall flags.
 8. Limitations (section 8 of this document, shortened).
-9. What a real deployment would need.
+9. Status and what would come next.
 10. Hardware and software used. Licence (MIT). How to cite the related work.
 
 ### 7.7 Implementation order
@@ -1455,7 +1455,7 @@ about 8 min; `-k "keepalive_free or start_event"` about 1 min.
 | CUDA graph capture fails for a stage (cuFFT, `index_add_`) | medium | Per-stage probe; substitute an equal-cost matmul stage; record it |
 | Replay does not run on the intended stream | low | Verified in source; probe P4 |
 | Stream priority is not applied to graph launches, so `prio` equals `naive` for a trivial reason | unknown | Cannot be distinguished from "priorities are ineffective" from user space; probe P6 gives early evidence; claim B is worded as "priorities as PyTorch exposes them" |
-| WSL / WDDM stalls give RAN-alone misses | medium | Platform floor, stall flags, disturbance rule, relative criteria, environment checklist, INCONCLUSIVE outcome |
+| WSL / WDDM stalls give RAN-alone misses | happened (first session: 12 of 190000 slots missed D with the RAN alone; calibration of the second session: 184 of 100000 slots dropped, worst response 373 ms, so that session did not run) | Platform floor, stall flags, disturbance rule, relative criteria, environment checklist, INCONCLUSIVE outcome |
 | Platform disturbances inflate `C_hat` beyond `T`, so nothing is admissible | happened (second laptop run) | Bound on the service time, as a declared quantile with a reported and re-measured exceedance rate; guarantee conditions separated from the typical-load rule; relaxed timings |
 | The laptop GPU lowers its clock when idle for most of the period, so the RAN-alone service time grows with the idle fraction | happened (third laptop run: service p50 about 0.45 T at every period; fourth run, P10: GPU span x1.56 / x3.13 / x6.31 of the 127 us back-to-back span at `T` = 0.5 / 1 / 2 ms, with host execution minus GPU span about 0, so not a measurement artefact) | Probe P10 decides it. The gated filler of the third patch did not work: its admission bound, measured on the slowed GPU, did not fit the period (0.00 fillers per slot at `T` <= 1 ms; x1.66 where admitted). The remedy is the opt-in free-running filler, which P10 showed restores the span at every period (G p10 about 155 us); the RAN-alone floor and the calibration are measured with it, and every output states it. Risks of the remedy: the filler adds power and heat (temperature logged per block; stop above 85 C); an AI chunk may wait for at most one running filler; the clock readout does not answer under the filler; the result describes a GPU with a background load, not an idle one |
 | `query()` or the Python loop is too slow for 0.5 ms pacing | low | Probe P2 and P7. Fallback: `T = 1 ms`, `D = 3 ms` (same ratios), stated prominently |
@@ -1465,7 +1465,7 @@ about 8 min; `-k "keepalive_free or start_event"` about 1 min.
 | Minimum training step exceeds the gap, so `mlp` starves at `beta = 0` | medium | Feasibility check; `beta > 0` settings; reported as a finding |
 | Thermal throttling during a session inflates `C_ran` | medium | Sessions of about an hour, randomised order, bracketing baselines, temperature log, exceedance counts |
 | Memory over-commit at 4 GiB (silent spill to shared memory under WDDM) | low | 1.5 GiB allocator cap, one tenant per session, start-up check, peak memory logged per block |
-| Bounds calibrated in isolation are too small in the real loop | medium | Two-stage calibration with an in-situ rehearsal |
+| Bounds calibrated in isolation are too small in the real loop | happened (first session: check C-iii failed, 476 of 187165 chunks above W_hat) | Two-stage calibration with an in-situ rehearsal |
 | `beta > 0` bound fails because sharing is worse than serial (A3) | medium | Presented as a hypothesis with a test; `beta = 0` is the primary claim |
 | Dynamic admission shows no gain over the static reservation | low to medium | Reported as such (C-iv); variable-load pattern E6 is where a gain is expected |
 | Green contexts unusable from this stack | high | OPTIONAL, built last, probe with an effectiveness test; claim B is scoped to stream priorities |
@@ -1481,7 +1481,10 @@ about 8 min; `-k "keepalive_free or start_event"` about 1 min.
   worst case: by construction a declared fraction of the RAN-alone slots exceeds it, the length of such
   a disturbance is observed but not bounded, and a ten-minute soak cannot exclude rare events.
 - **Results are relative to a noisy platform.** Where the RAN alone already misses or exceeds the bound,
-  the scheduler can only be shown to add nothing.
+  the scheduler can only be shown to add nothing. On this platform the floor itself was not stable:
+  12 of 190000 slots missed D with the RAN alone in the first session (worst response 13 ms), and in
+  the calibration of the second session the RAN alone dropped 184 of 100000 slots with a worst
+  response of 373 ms.
 - **Only one existing knob is really tested.** Stream priorities, as PyTorch exposes them. MIG and MPS
   are not available on the machine and green contexts probably cannot be driven from this stack.
 - **Cooperative AI tenant in the same process.** The AI workload is written against the chunk interface.
@@ -1500,23 +1503,51 @@ about 8 min; `-k "keepalive_free or start_event"` about 1 min.
 - **Non-splittable workloads.** A training step whose minimum duration exceeds `beta_max` is never
   admitted. Bounding it requires splitting it below the framework level.
 - **One GPU, one machine, one driver version.**
+- **Offline chunk limits did not hold.** In the first session check C-iii failed; the overruns were
+  not confined to one disturbance (0.17 % outside the most disturbed 10 s of the soak) and differ by
+  rung.
+- **One evaluated session.** The registered second session did not run; nothing here is replicated,
+  and `beta = 1000 us` was measured for 40 s in total.
 
 ### 8.3 Natural next step on a real Aerial / datacenter GPU
 
-1. Replace the synthetic slot with a real PUSCH pipeline (cuPHY / pyAerial, or a Sionna-based receiver)
+1. A platform whose floor is measured first: native Linux, the dispatcher in C++ on an isolated core in
+   a real-time scheduling class (`SCHED_FIFO`), fixed GPU clocks, no display on the GPU. Gate before
+   any co-location experiment: the RAN alone drops no slot and misses no deadline at the real timing
+   over a long run (hours, not minutes).
+2. Replace the synthetic slot with a real PUSCH pipeline (cuPHY / pyAerial, or a Sionna-based receiver)
    driven by recorded or simulated traffic, with per-slot load known one slot ahead from the MAC schedule.
-2. Move the dispatcher out of the tenant process: a C++ admission service on an isolated core, a shared
+3. Move the dispatcher out of the tenant process: a C++ admission service on an isolated core, a shared
    slot clock in shared memory, tenants under MPS that request a time budget before each chunk.
-3. Bound AI kernels without hand rewriting: a compiler pass (at the LLVM or PTX level, or in the framework's
+4. Chunk limits that are not a one-off offline measurement: `W_hat` estimated in situ and tracked online
+   with a declared coverage, with a bounded fallback (no overlap, or no admission for a number of
+   slots) on an overrun or on a detected platform disturbance. The first session shows why: limits
+   from a short calibration did not hold over five minutes.
+5. Bound AI kernels without hand rewriting: a compiler pass (at the LLVM or PTX level, or in the framework's
    graph compiler) that splits long kernels or inserts yield points so that every kernel has a certified
    maximum duration. This turns `W_hat` from a measurement into a property enforced by construction.
-4. Combine temporal and spatial sharing: use `beta = 0` gating for the RAN's critical window and
+6. Combine temporal and spatial sharing: use `beta = 0` gating for the RAN's critical window and
    pre-created green-context pairs to give AI a partial SM share during the rest, and extend the analysis
    with a measured interference term for memory bandwidth.
-5. Replace maximum-plus-margin bounds by a probabilistic WCET (extreme-value analysis) and state the
+7. Replace maximum-plus-margin bounds by a probabilistic WCET (extreme-value analysis) and state the
    guarantee as a bound on miss probability per hour of operation.
-6. Multiple AI tenants with priorities and budgets, and a degradation policy that sheds the lowest
+8. Multiple AI tenants with priorities and budgets, and a degradation policy that sheds the lowest
    priority tenant first.
+
+### 8.4 Outcome on the laptop
+
+| RAN alone, T = 2000 us, D = 6000 us, keep-alive on | slots measured | missed D or dropped | worst response |
+|---|---|---|---|
+| first session (4 blocks of 20 s and the 5 min soak) | 190000 | 12 | 13260 us |
+| second session (calibration block) | 100000 | 184 (dropped) | 373470 us |
+
+The first session was evaluated: claim A PASS, claim B PASS, claim C FAIL through C-iii. The second,
+pre-registered session was not run: the calibration did not accept the registered timing, because
+the RAN alone, with no AI work on the GPU, violated the slot timing. In the registered terms, C-iii
+was not evaluated in the second session: the chunk-bound assumption failed in the one session in
+which it was evaluated (neither "two of two" nor "one of two"), and the second session is evidence
+about the platform floor only. Numbers and wording: README "Results"; complete calibration output:
+`docs/session_b_calibration.txt`.
 
 ---
 
