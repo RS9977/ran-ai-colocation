@@ -8,8 +8,8 @@ response time has an analytic bound whose assumptions are audited in every run.
 
 **Status:** GPU code paths are written but were developed without access to a GPU; run stages 1 to 3
 below to validate them on your machine. The simulator, the scheduler, the dispatcher loop and the
-analysis are tested on CPU (`python -m pytest -m "not gpu"`, `slotguard sim`). No claim has been
-evaluated on a GPU yet. The first probe on the target laptop showed that the default slot (preset
+analysis are tested on CPU (`python -m pytest -m "not gpu"`, `slotguard sim`). One session has
+been evaluated on the target laptop GPU, with claim C failing (see "Results"). The first probe on the target laptop showed that the default slot (preset
 `M`) needs about 570 us of GPU time, more than the 500 us period: its cost is set by its kernel
 count, not by its tensor sizes. Two smaller presets (`XS`, `XXS`) were added for that reason, and
 calibration decides by measurement which preset and which timing (0.5 ms / 1.5 ms, or relaxed to
@@ -106,15 +106,113 @@ largest chunk size of the chunk sweep that has no miss, which `RESULTS.md` print
 
 ## Results
 
-| Claim | Result |
-|---|---|
-| A: co-location breaks slot deadlines (in-process / cross-process), with attribution | not yet run |
-| B: stream priorities alone do not restore the RAN-alone behaviour | not yet run |
-| C: bounded-blocking admission stays within the platform floor and beats the static reservation | not yet run |
-| Platform floor (RAN alone: misses, bound violations) | not yet run |
+One session valid for claims has been run (run `20261201-181819-matmul`, commit `e648ed5`, 48
+blocks, none invalid). **Claim A PASS, claim B PASS, claim C FAIL** (C-i PASS-relative, C-ii
+PASS-relative, C-iii FAIL, C-iv degenerate, C-v PASS): the AI chunks exceeded the limits `W_hat`
+that the response-time bound assumes more often than declared. Every number below holds only for
+this setting: one laptop GPU under WSL2, T = 2000 us (4 times a 30 kHz slot; the calibration
+relaxed the timing from 500 us because the smallest slot preset does not meet the conditions at
+500 or 1000 us), D = 6000 us, D' = 2000 us, keep-alive filler on, preset `XXS`, tenant `matmul`,
+2 x 20 s per condition, 5 min soaks. The generated report, `claims.json`, `summary.csv` and two
+figures are in [`results/run_a/`](results/run_a/) (report: [`RESULTS.md`](results/run_a/RESULTS.md)).
 
-This table is filled from `claims.json` after the sessions of stages 4 to 6. Results will be stated
-"on a laptop GPU under WSL2", including any claim that fails.
+| Claim | Result | Numbers |
+|---|---|---|
+| A: co-location breaks slot deadlines | PASS, in-process and cross-process; attribution "contention-dominated" (slope 2.38, r2 0.50 over 6 rungs) | `naive` missed 19990 of 20000 slots at D, `naive_xproc` 3663 of 20000; RAN alone 0 of 40000 |
+| B: stream priorities alone do not restore the RAN-alone behaviour | PASS (knob tested: stream priorities only) | `prio` missed 20000 of 20000 at D |
+| C: gated admission stays within the platform floor, assumptions audited | **FAIL** through C-iii | 476 of 187165 chunks ran longer than their `W_hat` (0.25 %; declared limit 0.10 %), 466 of them in the 5 min soak (155948 chunks), 207 past the next release, largest excess 4915 us. RAN side of the soak: `slotguard-b0` 6 of 150000 slots missed D (2 not stall-flagged) against 12 of 150000 (12 not stall-flagged) for the RAN alone; bound violations 83 against 104 |
+| Platform floor (RAN alone) | measured | 12 of 190000 slots missed D (all in the soak), 108 bound violations, R max 13260 us |
+
+Fixed chunking (`chunk-r<rows>`, 2 x 20 s each) and gated admission (`b<beta in us>`, 2 x 20 s
+each, then the two soaks); R in us, AI throughput relative to the AI tenant alone:
+
+| rung | miss D | miss D' | R p50 | R p99.9 | AI thr |
+|---|---|---|---|---|---|
+| r16 | 0 / 20000 | 12 / 20000 | 574 | 1943 | 0.16 |
+| r32 | 0 / 20000 | 11 / 20000 | 441 | 1881 | 0.29 |
+| r64 | 0 / 20000 | 25 / 20000 | 572 | 2321 | 0.61 |
+| r128 | 0 / 20000 | 30 / 20000 | 851 | 2392 | 0.75 |
+| r256 | 284 / 20000 | 4275 / 20000 | 1509 | 11400 | 0.67 |
+| r512 | 0 / 20000 | 14965 / 20000 | 2345 | 5171 | 0.84 |
+| r1024 | 5435 / 20000 | 16198 / 20000 | 3442 | inf | 1.14 |
+| r2048 | 19683 / 20000 | 19992 / 20000 | 29322 | inf | 0.98 |
+
+| cond | bound | miss D | miss D' | R p50 | R p99.9 | AI thr | chunks | overruns |
+|---|---|---|---|---|---|---|---|---|
+| b0 | 2636 | 0 / 20000 | 7 / 20000 | 318 | 1697 | 0.48 | 31217 | 10 (cross 6) |
+| b250 | 2886 | 0 / 20000 | 11 / 20000 | 325 | 1840 | 0.56 | 42249 | 23 (cross 17) |
+| b500 | 3136 | 0 / 20000 | 17 / 20000 | 327 | 2003 | 0.67 | 40889 | 13 (cross 7) |
+| b1000 | 3636 | 0 / 20000 | 3 / 20000 | 347 | 1387 | 0.89 | 27700 | 0 (cross 0) |
+| b2000 | 4636 | 79 / 20000 | 475 / 20000 | 842 | 13772 | 0.78 | 21224 | 0 (cross 0) |
+| b3364 | 6000 | 190 / 20000 | 5579 / 20000 | 1377 | 12403 | 0.79 | 14252 | 0 (cross 0) |
+| static | 2636 | 0 / 20000 | 32 / 20000 | 327 | 2323 | 0.00 | 0 | 0 (cross 0) |
+| alone-soak | 2636 | 12 / 150000 | 352 / 150000 | 343 | 2646 | - | 0 | 0 (cross 0) |
+| slotguard-b0-soak | 2636 | 6 / 150000 | 264 / 150000 | 299 | 2638 | 0.42 | 155948 | 466 (cross 201) |
+
+Throughput ceiling `1 - C_ran / T` = 0.90; bound at beta = 0: 2636 us (`C_hat` 994, `J_hat` 1642).
+
+What this session supports, on this machine and at this timing:
+
+- Unmanaged co-location breaks the deadline in nearly every slot; stream priorities do not help.
+- Fixed chunking alone met D in 20000 slots for rungs 16 to 128 and 512 (throughput 0.16 to 0.84),
+  but at 2.7 to 7.4 times the median response of the RAN alone (851 and 2345 us against 315 us)
+  and with 14965 of 20000 misses at D' for rung 512; rung 256 missed 284 slots in one of its two
+  blocks (a block with 3207 host stalls) and none in the other.
+- Gated admission kept the median response at 318 to 347 us with 0 of 20000 misses at D for
+  beta = 0 to 1000 us, at AI throughput 0.48 (beta = 0) to 0.89 (beta = 1000 us; two 20 s
+  blocks, the best of six settings, not yet tested on its own).
+- At beta = 2000 and 3364 us one of two blocks each had misses (79 and 190) during a host-stall
+  episode; the other had none at D.
+
+What it does not support:
+
+- No response-time bound is established: the bound assumes that chunks stay within `W_hat`, and
+  that assumption failed its audit. The deadlines held at beta = 0 because the plan leaves the
+  slack `D - C_hat - J_hat` = 3364 us unused, which is large here because the timing is relaxed.
+- Not "no miss": the RAN alone misses on this platform.
+- Not "better than the RAN alone": 6 against 12 misses at D in the soaks (2 against 12 not
+  stall-flagged) are 2 against 3 episodes (p = 0.81).
+- Not "dynamic beats static": the static reservation admitted no AI work (gap -656 us); C-iv is
+  degenerate.
+- Reported only, not part of C-iii: with the load pattern DDDDU the `beta = 0` blocks had 140 of
+  26180 chunks above `W_hat` (127 past the release).
+- One session, one machine; AI throughput ratios carry about +-0.1 of block-to-block variation (the
+  `ai_alone` reference blocks themselves are 0.95 and 1.05 of their mean).
+
+The general limits of the method are listed under "Limitations".
+
+### Second session: protocol, fixed before the run
+
+This commit is the registration of the protocol: it is public before the second session runs.
+
+- Purpose: repeat the procedure once, and test `beta = 1000 us` over a soak. The results of the
+  first session above stay as published whatever the second session gives.
+- Procedure: unchanged code path (no change to the scheduler, the calibration, the thresholds or
+  the claim logic between the sessions; this commit adds reporting only). Fresh calibration with
+  the timing pinned to T = 2000 us, D = 6000 us, D' = 2000 us, keep-alive on; if the calibration
+  does not accept that timing, no session is run and that is reported. Config file `run_b.yaml`:
+
+  ```yaml
+  ran: {preset: XXS}
+  timing: {period_us: 2000, deadline_us: 6000, tight_deadline_us: 2000, block_s: 20, reps: 2, soak_min: 5}
+  modes:
+    chunk: {rungs: {matmul: [128, 256, 512]}}
+    slotguard: {beta_us: [0, 1000]}
+  ```
+
+  ```
+  slotguard calibrate --tenant matmul --keepalive --config run_b.yaml --out calib_b.json
+  slotguard run --tenant matmul --calib calib_b.json --config run_b.yaml --soak-bmax --out runs
+  ```
+- What is reported: claims A, B and C from the unchanged tool; the secondary checks for
+  `beta = 1000` including its soak; section 7 of the generated `RESULTS.md`; everything under
+  `results/run_b/`.
+- Reading, fixed now: if C-iii fails again, the chunk-bound assumption failed in two of two
+  sessions; if it passes, it failed in one of two, and claim C is not reported as passed. The
+  `beta = 1000 us` soak is a secondary result (evidence about assumption A3). No further session
+  is run for this README.
+- Differences from the first session: chunk sweep reduced to rungs 128, 256 and 512; betas 0 and
+  1000 only; a third soak (`beta = 1000 us`); timing pinned instead of relaxed by the calibration.
 
 ## Quick start: staged run plan
 
@@ -139,7 +237,7 @@ no browser video. Do not go past a red stop condition.
 | 1. Probe | `slotguard probe` | 3 min 30 s (P10 alone about 1 min 30 s) | `capabilities.json`; one line per check P1 to P10, then the P10 `decision:` line (is the slot slower on the GPU side when the GPU idles between slots, and does the keep-alive fix it) | P1, P3 (whole slot) or P4 fails, P7 fails (no RAN preset meets the guarantee conditions at any timing), or P10 fails (completion detection artefact). P7 WARN and P10 WARN are not stops |
 | 2. Calibrate | `slotguard calibrate --tenant matmul` (add `--keepalive` when P10 says `keepalive`) | 3 to 10 min | `calib.json`: RAN preset and timing (presets are tried smallest first; relaxed to `T = 1 ms`, `D = 3 ms`, then `T = 2 ms`, `D = 6 ms`, if none meets the guarantee conditions), `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, feasibility line | calibration infeasible (the message lists the service-time percentiles per preset and timing), or a failed check |
 | 3. Demo | `slotguard demo` (with `--keepalive` when P10 says `keepalive`; a run uses the keep-alive setting of its calibration) | under 10 min | `runs/<id>/plots/demo.png` for `alone`, `naive`, `naive_xproc`, `prio`, `chunk`, `static_tdm`, `slotguard-b0` from 10 s blocks | neither `naive` nor `naive_xproc` separates from `alone`: stop and rethink |
-| 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, six plots, `RESULTS.md` | session INCONCLUSIVE: fix the environment and repeat |
+| 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, six plots, `RESULTS.md` (section 7: chunk audit detail, reported only) | session INCONCLUSIVE: fix the environment and repeat |
 | 5. Other tenants | `slotguard run --tenant mlp`, `slotguard run --tenant memcpy` | about 50 min each | Per-tenant results | as stage 4 |
 | 6. Combine | `slotguard analyze runs/A runs/B runs/C --out runs/combined`, then `slotguard plot runs/A runs/B runs/C --out runs/combined` and `slotguard report runs/A runs/B runs/C --out runs/combined/RESULTS.md` | 1 min | Combined `claims.json`, figures, one `RESULTS.md` with one section per run | |
 | 7. Optional | `--soak-bmax`, `--soak-min 60`, `slotguard_auto`, `chunk_prio`, `probe --greenctx` | as needed | Secondary results | |
@@ -156,7 +254,8 @@ the slots dropped, no filler run). Every GPU command accepts
 time without touching CUDA. Commands without a GPU: `slotguard analyze RUN [RUN ...] [--out DIR]`
 (`summary.csv`, `claims.json`), `slotguard plot RUN [RUN ...] [--out DIR]` (six figures),
 `slotguard report RUN [RUN ...] [--out FILE]` (`RESULTS.md`: one run without `--out` writes
-`RUN/RESULTS.md`; several runs need `--out` and give one section per run, no pooled statistics),
+`RUN/RESULTS.md`; several runs need `--out` and give one section per run, no pooled statistics;
+section 7 of each is the chunk audit detail, read from the block files),
 `slotguard sim`. Every run (`demo`, `run`, `sim`) writes its `RESULTS.md` and
 `plots/tradeoff.png` after the last block; a failure there is printed and never fails the run.
 Exit codes: 0 success, 2 a blocking check failed, 3 CUDA not available,
@@ -250,6 +349,13 @@ episode test alone cannot separate from the floor).
   those that ran past the next release; an overrun that ended before it delayed nothing),
   `overrun_excess_max_us` (largest duration above `W_hat`), `chunk_p50_us` (median AI chunk
   duration). Check C-iii counts `n_overrun` only. Block lines show `miss_tight=` next to `miss=`.
+- Chunk audit detail (`RESULTS.md` section 7, reported only, computed from the block files): per
+  rung of every gated condition (`W_hat`, chunk durations p50 / p99 / p99.9 / max, launch call,
+  overruns with their rate, excess and launch call, chunks past the next release, stall-flagged
+  chunks), per 10 s of every soak block (slots, misses at `D` and `D'`, stall-flagged slots,
+  response and GPU span p50, chunks, overruns, fillers), and clock and temperature per block; it
+  also counts the chunks planned to cross a release that ended after `r_next + beta`, which check
+  C-iii does not judge.
 - Disturbance rule: every bound is a declared quantile of the measured samples (`calib.quantile`,
   default p99.9) times `1 + rho`. Samples above the quantile are platform disturbances by
   declaration; their rate is at most `1 - quantile` in calibration and is measured again in every
@@ -365,6 +471,9 @@ is needed and whether it works.
   load. The clock readout (`nvidia-smi.exe` through WSL interop) does not answer while the filler
   saturates the GPU ("clock not readable (0 of N samples ...)"); the GPU span is the evidence.
 - **One GPU, one machine, one driver version.**
+- **Offline chunk limits did not hold.** In the first session 476 of 187165 chunks (0.25 %) ran
+  longer than their calibrated `W_hat` against a declared 0.10 %, 466 of them in the 5 min soak, so
+  check C-iii failed; see "Results".
 
 ## What a real deployment would need
 

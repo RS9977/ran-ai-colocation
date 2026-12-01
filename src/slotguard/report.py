@@ -13,11 +13,15 @@ import os
 
 import numpy as np
 
+from . import analysis as _an
 from .analysis import evaluate_claims, rule_of_three, session_from_run
 from .errors import BadInput
 
 SECTIONS = ("1. Setup", "2. Interference", "3. Existing knobs", "4. Gated admission",
-            "5. Scope", "6. All blocks")
+            "5. Scope", "6. All blocks", "7. Chunk audit detail")
+AUDIT_NOTE = ("Reported only: no claim and no check uses this section. Durations are issue to "
+              "completion detection, in us; chunks with a host-stall flag are counted apart.")
+BIN_S = 10.0
 SLOT_30KHZ_US = 500.0       # one slot at 30 kHz subcarrier spacing (the reference scale)
 
 
@@ -453,6 +457,127 @@ def _read_json(path):
         raise BadInput(f"{path}: {e}") from None
 
 
+# ----------------------------------------------------------------------------- 7. chunk audit
+
+def _pct2(k: int, n: int) -> str:
+    """k / n as a percentage with 2 significant digits; `-` when n is 0."""
+    if not n:
+        return "-"
+    v = 100.0 * k / n
+    if v == 0:
+        return "0%"
+    nd = max(0, 1 - math.floor(math.log10(v)))
+    v = round(v, nd)
+    nd = max(0, 1 - math.floor(math.log10(v)))
+    return f"{v:.{nd}f}%"
+
+
+def _row_key(r) -> tuple:
+    return (int(_num(r.get("_order")) or 0), str(r.get("cond_id")), int(_num(r.get("rep")) or 0))
+
+
+def _blk_key(b) -> tuple:
+    m = b.meta
+    return (int(_num(m.get("order")) or 0), str(m.get("cond_id")), int(_num(m.get("rep")) or 0))
+
+
+def audit_section(blocks: list, rows: list[dict]) -> list[str]:
+    """Body of section 7 (reported only) from the run's valid block files and summary rows."""
+    blocks = [b for b in blocks if b.meta.get("valid")]
+    L = [AUDIT_NOTE, "", "### 7a. Per rung", ""]
+    by: dict = {}
+    for b in blocks:
+        if b.meta.get("mode") in ("slotguard", "slotguard_auto"):
+            by.setdefault(str(b.meta.get("cond_id")), []).append(b)
+    n_tab = 0
+    for cid, bs in by.items():
+        aud = _an.chunk_audit(bs)
+        n = sum(x["n"] for x in aud)
+        if not n:
+            continue
+        n_tab += 1
+        over = sum(x["n_overrun"] for x in aud)
+        cross = sum(x["n_overrun_cross"] for x in aud)
+        den = sum(x["n"] - x["n_planned_cross"] for x in aud)
+        L.append(f"{cid}: {len(bs)} block(s), {n} chunks, {over} above W_hat "
+                 f"({_pct2(over, den)}), {cross} past the next release")
+        L.append("")
+        L += _table(["rung", "W_hat", "chunks", "dur p50", "dur p99", "dur p99.9", "dur max",
+                     "launch p50", "overruns", "rate", "cross", "excess p50", "excess max",
+                     "launch p50 (overruns)", "planned cross", "past budget", "stall-flagged"],
+                    [[f"r{x['rung']}", _us(x["w_hat_us"]), str(x["n"]), _us(x["dur_p50_us"]),
+                      _us(x["dur_p99_us"]), _us(x["dur_p999_us"]), _us(x["dur_max_us"]),
+                      _us(x["launch_p50_us"]), str(x["n_overrun"]),
+                      _pct2(x["n_overrun"], x["n"] - x["n_planned_cross"]),
+                      str(x["n_overrun_cross"]), _us(x["over_excess_p50_us"]),
+                      _us(x["over_excess_max_us"]), _us(x["over_launch_p50_us"]),
+                      str(x["n_planned_cross"]), str(x["n_past_budget"]), str(x["n_stall"])]
+                     for x in aud])
+        L.append("")
+    if not n_tab:
+        L += ["no gated block with AI chunks", ""]
+    L += ["rate = overruns / chunks not planned to cross; past budget = chunks planned to cross "
+          "a release that ended after r_next + beta (check C-iii does not judge them); W_hat is "
+          "the median of the chunks' limits.", ""]
+    L += [f"### 7b. Soak blocks in {BIN_S:g} s bins", ""]
+    soak = [b for b in blocks if b.meta.get("soak")]
+    for b in soak:
+        prof = _an.time_profile(b, BIN_S)
+        top = prof[0]["chunk_rung"] if prof else None
+        cid = str(b.meta.get("cond_id"))
+        L.append(f"{cid}: {BIN_S:g} s bins" + (f"; chunk p50 is of rung r{top}"
+                                                 if top is not None else ""))
+        L.append("")
+        dash = top is None
+        L += _table(["t s", "slots", "miss D", "miss D'", "stall slots", "R p50", "GPU span p50",
+                     "chunks", "overruns", "cross", "chunk p50", "fillers"],
+                    [[f"{x['t_s']:g}", str(x["slots"]), str(x["miss"]), str(x["miss_tight"]),
+                      str(x["stall_slots"]), _us(x["r_p50_us"]), _us(x["g_p50_us"]),
+                      "-" if dash else str(x["chunks"]), "-" if dash else str(x["overruns"]),
+                      "-" if dash else str(x["overruns_cross"]),
+                      "-" if dash else _us(x["chunk_p50_us"]), str(x["fillers"])]
+                     for x in prof])
+        tot = sum(x["overruns"] for x in prof)
+        if tot:
+            k = max(1, len(prof) // 10)
+            m = sum(sorted((x["overruns"] for x in prof), reverse=True)[:k])
+            L.append("")
+            L.append(f"overruns in the {k} bin(s) with the most overruns (10 % of the bins, at "
+                     f"least 1): {m} of {tot}")
+        L.append("")
+    if not soak:
+        L += ["no soak block", ""]
+    L += ["Bins start at the end of the warm-up; chunks issued during the warm-up count in the "
+          "first bin, so that each column adds up to the block's total.", ""]
+    L += ["### 7c. Clock per block", "",
+          "clock and temperature are read with the GPU idle, before and after the block", ""]
+    rk = {_row_key(r): r for r in rows}
+    cr = []
+    for b in blocks:
+        r = rk.get(_blk_key(b)) or {}
+        m = b.meta
+        cr.append([str(int(_num(m.get("order")) or 0) + 1), str(m.get("cond_id")),
+                   _int(m.get("rep")), _int(r.get("clk_sm_start")), _int(r.get("clk_sm_end")),
+                   _int(m.get("temp_start")), _int(m.get("temp_end")), _us(r.get("g_p50")),
+                   _us(r.get("g_first")), _us(r.get("g_last")), _us(r.get("chunk_p50_us"))])
+    L += _table(["order", "cond_id", "rep", "SM clock start", "SM clock end", "temp start",
+                 "temp end", "GPU span p50", "first s", "last s", "chunk p50"], cr)
+    L.append("")
+    return L
+
+
+def audit_text(run_dir: str, rows: list[dict]) -> str:
+    """Section 7 of one run, from its block files. Never raises: on any failure the body is one
+    line `chunk audit detail skipped: <Exception>: <message>`."""
+    head = [f"## {SECTIONS[6]}", ""]
+    try:
+        blocks, _, _ = _an._load_run(run_dir)
+        body = audit_section(blocks, rows)
+    except Exception as e:  # reported only: never fails the report
+        body = [f"chunk audit detail skipped: {type(e).__name__}: {e}", ""]
+    return _ascii("\n".join(head + body))
+
+
 def run_report(run_dir: str) -> str:
     if not os.path.isdir(run_dir):
         raise BadInput(f"{run_dir}: not a directory")
@@ -460,7 +585,7 @@ def run_report(run_dir: str) -> str:
     claims = evaluate_claims([s])
     meta = _read_json(os.path.join(run_dir, "meta.json"))
     calib = _read_json(os.path.join(run_dir, "calib.json"))
-    return report_text(s, claims, meta, calib)
+    return report_text(s, claims, meta, calib) + "\n" + audit_text(run_dir, s.rows)
 
 
 def write_report(run_dirs: list[str], out_path: str | None) -> str:

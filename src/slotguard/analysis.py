@@ -1307,3 +1307,160 @@ def _diag_text(d: dict, log, eps: list, context: int) -> str:
     if d["n_episodes"] > len(eps):
         lines.append(f"  ({d['n_episodes'] - len(eps)} more episodes not detailed)")
     return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------- chunk audit detail
+# Reported only (RESULTS.md section 7): no claim and no check reads these two functions. The chunk
+# masks repeat those of `summarize_block` line for line, so that the counts add up to its
+# `n_overrun` and `n_overrun_cross`; `summarize_block` itself is left as it is.
+
+AUDIT_KEYS = ("rung", "w_hat_us", "n", "n_planned_cross", "n_stall", "dur_p50_us", "dur_p99_us",
+              "dur_p999_us", "dur_max_us", "launch_p50_us", "n_overrun", "n_overrun_cross",
+              "over_excess_p50_us", "over_excess_max_us", "over_launch_p50_us", "n_past_budget")
+PROFILE_KEYS = ("t_s", "slots", "miss", "miss_tight", "stall_slots", "r_p50_us", "g_p50_us",
+                "chunks", "overruns", "overruns_cross", "chunk_p50_us", "fillers", "chunk_rung")
+
+
+def _chunk_masks(block: Block) -> dict:
+    """Per-chunk arrays and masks of one block, defined as in `summarize_block`: AI chunks are
+    `c_rung != 0`; duration `(c_done - c_issue) / 1000`; an overrun is finished, has a finite
+    `c_wcet_us`, was not planned to cross a release, is not stall-flagged and ran longer than
+    its `c_wcet_us`; `past_budget`: planned to cross, finished, not stall-flagged and ended after
+    `c_next_release + beta` (`beta_us` of the block; 0 or missing: never)."""
+    a, m = block.arrays, block.meta
+    cr = np.asarray(a["c_rung"])
+    ai = cr != 0
+    done_ns = np.asarray(a["c_done_ns"], dtype=np.int64)
+    issue_ns = np.asarray(a["c_issue_ns"], dtype=np.int64)
+    nxt = np.asarray(a["c_next_release_ns"], dtype=np.int64)
+    wc = np.asarray(a["c_wcet_us"]).astype(np.float64)
+    dur = (done_ns - issue_ns) / 1000.0
+    launch = (np.asarray(a["c_launch_done_ns"], dtype=np.int64) - issue_ns) / 1000.0
+    done = done_ns >= 0
+    pc = np.asarray(a["c_planned_cross"])
+    cst = a.get("c_stall")
+    cst = np.zeros(cr.size, bool) if cst is None else (np.asarray(cst) == 1)
+    fin = done & np.isfinite(wc) & (pc == 0)
+    over = fin & (dur > wc) & ~cst & ai
+    beta = m.get("beta_us")
+    beta_ns = int(round(float(beta) * 1000)) if beta not in (None, "") else 0
+    past = ((pc == 1) & done & ~cst & (done_ns > nxt + beta_ns) & ai) if beta_ns > 0 \
+        else np.zeros(cr.size, bool)
+    return {"rung": cr, "ai": ai, "issue_ns": issue_ns, "done": done, "dur": dur,
+            "launch": launch, "wc": wc, "planned": pc == 1, "not_planned": pc == 0,
+            "stall": cst, "over": over, "cross": over & (done_ns > nxt), "past": past}
+
+
+def _p(x, p: float) -> float | None:
+    x = np.asarray(x, dtype=np.float64)
+    return percentile_censored(x, p) if x.size else None
+
+
+def _med(x) -> float | None:
+    x = np.asarray(x, dtype=np.float64)
+    return float(np.median(x)) if x.size else None
+
+
+def chunk_audit(blocks: list[Block]) -> list[dict]:
+    """The AI chunks of `blocks` pooled (the caller passes the blocks of one cond_id), one dict
+    per rung value present, ascending (keys `AUDIT_KEYS`). Durations in us; `dur_*` over finished
+    chunks that are neither stall-flagged nor planned to cross (nearest-rank percentiles);
+    `w_hat_us`, `launch_p50_us` and the `over_*` values are medians / maxima. Summed over the
+    rungs, `n_overrun` and `n_overrun_cross` equal those of `summarize_block` for the same
+    blocks. Pure; reported only."""
+    keys = ("rung", "ai", "done", "dur", "launch", "wc", "planned", "not_planned", "stall",
+            "over", "cross", "past")
+    parts = [_chunk_masks(b) for b in blocks]
+    if not parts:
+        return []
+    c = {k: np.concatenate([p[k] for p in parts]) for k in keys}
+    out = []
+    for r in np.unique(c["rung"][c["ai"]]):
+        sel = c["ai"] & (c["rung"] == r)
+        wc = c["wc"][sel & c["not_planned"]]
+        wc = wc[np.isfinite(wc)]
+        clean = sel & c["done"] & ~c["stall"] & c["not_planned"]
+        d = c["dur"][clean]
+        ov = sel & c["over"]
+        exc = (c["dur"] - c["wc"])[ov]
+        out.append({
+            "rung": int(r), "w_hat_us": _med(wc), "n": int(sel.sum()),
+            "n_planned_cross": int((sel & c["planned"]).sum()),
+            "n_stall": int((sel & c["done"] & c["stall"]).sum()),
+            "dur_p50_us": _p(d, 50), "dur_p99_us": _p(d, 99), "dur_p999_us": _p(d, 99.9),
+            "dur_max_us": float(d.max()) if d.size else None,
+            "launch_p50_us": _med(c["launch"][clean]),
+            "n_overrun": int(ov.sum()), "n_overrun_cross": int((sel & c["cross"]).sum()),
+            "over_excess_p50_us": _med(exc),
+            "over_excess_max_us": float(exc.max()) if exc.size else None,
+            "over_launch_p50_us": _med(c["launch"][ov]),
+            "n_past_budget": int((sel & c["past"]).sum()),
+        })
+    return out
+
+
+def _top_rung(block: Block) -> int | None:
+    """The most frequent AI rung value of a block (the smallest on a tie); None without AI
+    chunks."""
+    cr = np.asarray(block.arrays["c_rung"])
+    cr = cr[cr != 0]
+    if not cr.size:
+        return None
+    v, n = np.unique(cr, return_counts=True)
+    return int(v[int(np.argmax(n))])
+
+
+def time_profile(block: Block, bin_s: float = 10.0) -> list[dict]:
+    """The measured window of one block (warm-up slots excluded) in bins of `bin_s` seconds from
+    the end of the warm-up; the last bin takes the remainder of the window and may be shorter.
+    Slots are binned by nominal release, chunks by issue time; a chunk issued before the window
+    (warm-up) counts in the first bin and one issued after it in the last, so that the columns
+    add up to the block's `n_miss`, `n_miss_tight`, `n_overrun` and `n_overrun_cross`. Misses as
+    in `summarize_block` (dropped and unfinished slots are misses). `chunk_p50_us` is the median
+    duration of the bin's finished, not stall-flagged AI chunks of the block's most frequent rung
+    (`chunk_rung`). Keys `PROFILE_KEYS`. Pure; reported only."""
+    m, a = block.meta, block.arrays
+    w0, w1 = _measured_window_ns(m)
+    rel = np.asarray(a["s_release_ns"], dtype=np.int64)
+    if w1 <= w0:                        # metadata without the window: use the slots themselves
+        T = int(round(float(m.get("period_us") or 0) * 1000))
+        ms = np.asarray(a["s_warmup"]) == 0
+        w0 = int(rel[ms].min()) if ms.any() else 0
+        w1 = int(rel[ms].max()) + T if ms.any() else w0
+    bin_ns = int(round(float(bin_s) * 1e9))
+    nb = max(1, int(math.ceil((w1 - w0) / bin_ns - 1e-9))) if bin_ns > 0 else 1
+    bins = [{k: 0 for k in PROFILE_KEYS} for _ in range(nb)]
+    top = _top_rung(block)
+    for i, b in enumerate(bins):
+        b.update(t_s=i * bin_ns / 1e9, r_p50_us=None, g_p50_us=None, chunk_p50_us=None,
+                 chunk_rung=top)
+
+    def idx(t):
+        return np.clip((np.asarray(t, dtype=np.int64) - w0) // bin_ns, 0, nb - 1).astype(int)
+
+    if rel.size:
+        d = derive(block)
+        ms = d.measured
+        bi = idx(rel[ms])
+        miss, mt, st = d.miss[ms], d.miss_tight[ms], d.stall[ms]
+        R = d.R[ms]
+        fin = np.asarray(a["s_done_ns"])[ms] >= 0
+        G = d.G[ms]
+        for i in range(nb):
+            s = bi == i
+            gs = G[s & fin]
+            gs = gs[np.isfinite(gs)]
+            bins[i].update(slots=int(s.sum()), miss=int(miss[s].sum()),
+                           miss_tight=int(mt[s].sum()), stall_slots=int(st[s].sum()),
+                           r_p50_us=_p(R[s], 50), g_p50_us=_p(gs, 50))
+    c = _chunk_masks(block)
+    if c["rung"].size:
+        ci = idx(c["issue_ns"])
+        ok = c["ai"] & c["done"] & ~c["stall"] & (c["rung"] == (top if top is not None else -1))
+        for i in range(nb):
+            s = ci == i
+            bins[i].update(chunks=int((s & c["ai"]).sum()), overruns=int((s & c["over"]).sum()),
+                           overruns_cross=int((s & c["cross"]).sum()),
+                           chunk_p50_us=_med(c["dur"][s & ok]),
+                           fillers=int((s & ~c["ai"]).sum()))
+    return bins

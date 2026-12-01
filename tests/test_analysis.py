@@ -612,3 +612,152 @@ def test_c_iv_degenerate_when_static_admitted_nothing():
     s.calib["gap_us"] = -590.0
     num = evaluate_claims([s])["claims"]["C"]["per_tenant"]["matmul"]["C-iv_numbers"]
     assert num["static"]["share_limit"] == 0.0
+
+
+# ------------------------------------------------------------------ chunk audit detail (reported)
+
+def _audit_block(beta_us=500):
+    """`_summary_block` with its chunks replaced: rung 16: a chunk within W_hat, an overrun that
+    ends before the next release, an unfinished chunk; rung 32: an overrun past the next release,
+    a stall-flagged chunk longer than W_hat, two chunks planned to cross (one ending after
+    r_next + beta, one before); two filler chunks longer than their limit."""
+    b = _summary_block()
+    us = 1000
+    issue = np.arange(1, 10, dtype=np.int64) * 1000 * us
+    #                  r16  r16  r32  r32  r32  r32  r16  fill fill
+    rung = np.array([16, 16, 32, 32, 32, 32, 16, 0, 0], np.int32)
+    dur = np.array([50, 80, 120, 300, 900, 600, 0, 300, 300], np.int64) * us
+    done = issue + dur
+    done[6] = -1                                                   # unfinished
+    nxt = issue + 400 * us
+    nxt[2] = issue[2] + 100 * us                                   # overrun past the release
+    nxt[4:6] = issue[4:6] + 200 * us                               # planned to cross
+    b.arrays.update(c_rung=rung, c_issue_ns=issue,
+                    c_launch_done_ns=issue + np.arange(1, 10, dtype=np.int64) * 10 * us,
+                    c_done_ns=done,
+                    c_wcet_us=np.array([60, 60, 100, 100, 999, 999, 60, 100, 100], np.float32),
+                    c_next_release_ns=nxt,
+                    c_planned_cross=np.array([0, 0, 0, 0, 1, 1, 0, 0, 0], np.int8),
+                    c_stall=np.array([0, 0, 0, 1, 0, 0, 0, 0, 0], np.int8))
+    b.meta["beta_us"] = beta_us
+    return b
+
+
+def test_chunk_audit_per_rung_on_a_synthetic_block():
+    from slotguard.analysis import AUDIT_KEYS, chunk_audit, summarize_block
+    b = _audit_block()
+    aud = chunk_audit([b])
+    assert [x["rung"] for x in aud] == [16, 32]
+    assert all(tuple(x) == AUDIT_KEYS for x in aud)
+    r16, r32 = aud
+    assert r16 == {"rung": 16, "w_hat_us": 60.0, "n": 3, "n_planned_cross": 0, "n_stall": 0,
+                   "dur_p50_us": 50.0, "dur_p99_us": 80.0, "dur_p999_us": 80.0,
+                   "dur_max_us": 80.0, "launch_p50_us": 15.0, "n_overrun": 1,
+                   "n_overrun_cross": 0, "over_excess_p50_us": 20.0, "over_excess_max_us": 20.0,
+                   "over_launch_p50_us": 20.0, "n_past_budget": 0}
+    # W_hat ignores the planned-cross chunks (999); the stall-flagged chunk (300 us > 100 us) is
+    # no overrun and no duration sample
+    assert r32 == {"rung": 32, "w_hat_us": 100.0, "n": 4, "n_planned_cross": 2, "n_stall": 1,
+                   "dur_p50_us": 120.0, "dur_p99_us": 120.0, "dur_p999_us": 120.0,
+                   "dur_max_us": 120.0, "launch_p50_us": 30.0, "n_overrun": 1,
+                   "n_overrun_cross": 1, "over_excess_p50_us": 20.0, "over_excess_max_us": 20.0,
+                   "over_launch_p50_us": 30.0, "n_past_budget": 1}
+    row = summarize_block(b, {})
+    assert sum(x["n_overrun"] for x in aud) == row["n_overrun"] == 2
+    assert sum(x["n_overrun_cross"] for x in aud) == row["n_overrun_cross"] == 1
+    assert sum(x["n"] for x in aud) == row["n_chunks"]
+    for beta in (0, None):
+        b0 = _audit_block(beta)
+        assert [x["n_past_budget"] for x in chunk_audit([b0])] == [0, 0]
+    del b0.meta["beta_us"]
+    assert [x["n_past_budget"] for x in chunk_audit([b0])] == [0, 0]
+    assert chunk_audit([]) == []
+
+
+def test_chunk_audit_pooled_over_blocks_sums_the_counts():
+    from slotguard.analysis import chunk_audit
+    b1, b2 = _audit_block(), _audit_block(1000)        # beta 1000: no chunk past the budget
+    b2.arrays["c_stall"] = np.zeros(9, np.int8)          # rung 32's 300 us chunk now overruns
+    one, two, both = chunk_audit([b1]), chunk_audit([b2]), chunk_audit([b1, b2])
+    counts = ("n", "n_planned_cross", "n_stall", "n_overrun", "n_overrun_cross", "n_past_budget")
+    for x, y, z in zip(one, two, both):
+        assert x["rung"] == y["rung"] == z["rung"]
+        for k in counts:
+            assert z[k] == x[k] + y[k], k
+    assert both[1]["n_overrun"] == 3 and both[1]["n_past_budget"] == 1
+
+
+def _profile_block(chunks=True):
+    """30 s measured (T = 10 ms, 3000 slots) after a 1 s warm-up (100 slots)."""
+    from slotguard.analysis import Block
+    T = 10_000_000
+    n = 3100
+    k = np.arange(n, dtype=np.int64)
+    rel = k * T
+    done = rel + 200_000
+    done[50] = rel[50] + 5_000_000          # warm-up: excluded
+    done[150] = rel[150] + 5_000_000        # bin 0: miss at D and D'
+    done[1600] = rel[1600] + 2_000_000      # bin 1: miss at D' only, stall-flagged
+    done[2900] = -1                         # bin 2: dropped
+    drop = np.zeros(n, np.int8)
+    drop[2900] = 1
+    stall = np.zeros(n, np.int8)
+    stall[1600] = 1
+    warm = (k < 100).astype(np.int8)
+    a = {"s_level": np.zeros(n, np.int8), "s_release_ns": rel, "s_submit_start_ns": rel + 5_000,
+         "s_submit_done_ns": rel + 10_000, "s_done_ns": done,
+         "s_gpu_span_us": np.full(n, 150.0, np.float32), "s_ai_out": np.zeros(n, np.int8),
+         "s_cpu_stall": stall, "s_dropped": drop, "s_warmup": warm,
+         "s_start_ns": rel + 20_000, "s_done_lo_ns": done - 3_000}
+    s = 1_000_000_000
+    if chunks:
+        #          warm-up  bin 0   bin 0   bin 0  bin 1   bin 1    bin 1   bin 2   bin 2
+        issue = np.array([s // 2, 2 * s, 3 * s, 5 * s, 12 * s, 13 * s, 15 * s, 25 * s,
+                          30 * s + 9 * s // 10], np.int64)
+        rung = np.array([64, 64, 0, 128, 64, 0, 64, 64, 64], np.int32)
+        dur = np.array([200, 100, 100, 100, 200, 100, 100, 200, 100], np.int64) * 1000
+        nxt = issue + 500_000
+        nxt[4] = issue[4] + 120_000         # the overrun at 12 s runs past the release
+    else:
+        issue = rung = dur = nxt = np.zeros(0, np.int64)
+        rung = rung.astype(np.int32)
+    nc = issue.size
+    a.update(c_rung=rung, c_issue_ns=issue, c_launch_done_ns=issue + 10_000,
+             c_done_ns=issue + dur, c_wcet_us=np.full(nc, 150.0, np.float32),
+             c_next_release_ns=nxt, c_planned_cross=np.zeros(nc, np.int8),
+             c_stall=np.zeros(nc, np.int8))
+    meta = {"mode": "slotguard", "cond_id": "slotguard-b0-soak", "soak": True,
+            "period_us": 10_000.0, "deadline_us": 3_000.0, "tight_deadline_us": 1_000.0,
+            "warmup_slots": 100, "n_slots_total": n, "valid": True, "beta_us": 0}
+    return Block("mem", a, meta, np.zeros(48, np.int64))
+
+
+def test_time_profile_bins_add_up_to_the_block():
+    from slotguard.analysis import PROFILE_KEYS, summarize_block, time_profile
+    b = _profile_block()
+    prof = time_profile(b, 10.0)
+    assert len(prof) == 3 and all(tuple(x) == PROFILE_KEYS for x in prof)
+    assert [x["t_s"] for x in prof] == [0.0, 10.0, 20.0]
+    assert [x["slots"] for x in prof] == [1000, 1000, 1000]       # warm-up slots excluded
+    assert [x["miss"] for x in prof] == [1, 0, 1]                 # the dropped slot is a miss
+    assert [x["miss_tight"] for x in prof] == [1, 1, 1]
+    assert [x["stall_slots"] for x in prof] == [0, 1, 0]
+    assert [x["chunks"] for x in prof] == [3, 2, 2]               # warm-up chunk in bin 0
+    assert [x["overruns"] for x in prof] == [1, 1, 1]
+    assert [x["overruns_cross"] for x in prof] == [0, 1, 0]
+    assert [x["fillers"] for x in prof] == [1, 1, 0]
+    assert [x["chunk_rung"] for x in prof] == [64, 64, 64]
+    assert [x["chunk_p50_us"] for x in prof] == [150.0, 150.0, 150.0]
+    assert prof[0]["r_p50_us"] == 200.0 and prof[0]["g_p50_us"] == 150.0
+    row = summarize_block(b, {})
+    for col, key in (("miss", "n_miss"), ("miss_tight", "n_miss_tight"),
+                     ("overruns", "n_overrun"), ("overruns_cross", "n_overrun_cross")):
+        assert sum(x[col] for x in prof) == row[key], col
+    assert row["n_miss"] == 2 and row["n_overrun"] == 3
+    # a shorter last bin takes the remainder of the window
+    assert [x["slots"] for x in time_profile(b, 12.0)] == [1200, 1200, 600]
+    # a block without AI chunks
+    prof = time_profile(_profile_block(chunks=False), 10.0)
+    assert all(x["chunks"] == 0 and x["chunk_p50_us"] is None for x in prof)
+    assert all(x["chunk_rung"] is None and x["overruns"] == 0 for x in prof)
+    assert sum(x["miss"] for x in prof) == 2

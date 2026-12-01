@@ -1069,8 +1069,16 @@ stderr and stores how the stop went in `xproc_stop` (`final`, `progress`, `no_re
 `RESULTS.md` (`report.py`, also `slotguard report`): one page per run built only from the run's own
 files: setup, interference table (claim A), the `prio` line and the chunk sweep with the largest rung
 without a miss at `D` and at `D'` (claim B), one row per `beta` plus `static` and the soak rows with
-the computed floor, reserve, ceiling, static-reservation and C-iii audit lines (claim C), scope, and
-one row per block.
+the computed floor, reserve, ceiling, static-reservation and C-iii audit lines (claim C), scope,
+one row per block, and in a seventh section the chunk audit detail (reported only; no claim or check
+reads it), computed from the block files by `analysis.chunk_audit` and `analysis.time_profile`: per
+rung of every gated condition (`W_hat`, chunk durations, launch call, overruns with their rate and
+excess, chunks past the next release, stall-flagged chunks, and the chunks planned to cross a
+release that ended after `r_next + beta`, which C-iii does not judge), per 10 s of every soak block
+(slots, misses at `D` and `D'`, stall-flagged slots, response and GPU span p50, chunks, overruns,
+fillers; chunks issued in the warm-up count in the first bin), and clock and temperature per block.
+A failure of that section replaces its body by one `chunk audit detail skipped:` line and leaves
+the other six sections unchanged.
 
 Plots (`plots.py`, matplotlib, deadlines `D` and `D'` drawn as reference lines where relevant):
 
@@ -1214,7 +1222,7 @@ slotguard/
     experiment.py              condition matrix, block runner, demo, npz/CSV writing       ~210
     analysis.py                statistics, episodes, bound check, claims                   ~220   (no torch import)
     plots.py                   six figures                                                 ~200
-    report.py                  RESULTS.md from a run's own files                           ~300   (no torch, no matplotlib)
+    report.py                  RESULTS.md (seven sections) from a run's own files          ~600   (no torch, no matplotlib)
     cli.py                     argparse entry point                                        ~100
     xproc.py                   free-running tenant in a child process (naive_xproc),       ~100
                                progress and final JSON lines
