@@ -168,3 +168,28 @@ def test_block_files_carry_the_split_and_keepalive_fields(sim_run):
     assert rows["alone"]["keepalive"] == "0" and rows["slotguard-b0"]["n_keepalive"] == "0"
     calib = json.load(open(os.path.join(rd, "calib.json")))
     assert calib["keepalive"] == {"enabled": False} and len(calib["w_p50_us"]) == 8
+
+
+def test_naive_xproc_is_not_wrapped_by_the_keepalive_filler(cfg, tmp_path, monkeypatch):
+    # its child process keeps the GPU busy; an in-process filler would be a second interference
+    # source. The child is replaced by a stub; the in-process side is the real block runner.
+    from slotguard import experiment as ex
+    from slotguard.analysis import load_block, summarize_block
+    c = ex.sim_config(cfg)
+    c.platform.keepalive.enabled = True
+    s = ex.make_session(c, "matmul", "sim")
+    monkeypatch.setattr(ex, "start_xproc", lambda *a, **k: object())
+    monkeypatch.setattr(ex, "stop_xproc", lambda child: {"work_units": 1.0, "elapsed_s": 1.0})
+    monkeypatch.setattr(ex, "kill_xproc", lambda child: None)
+    ka = {"enabled": True, "mode": "free", "size": 512, "min_interval_us": 0.0,
+          "w_hat_us": 100.0, "l_hat_us": 25.0, "w_p50_us": 80.0}
+    calib = {"timing": {"period_us": 500.0, "deadline_us": 1500.0, "tight_deadline_us": 500.0},
+             "c_hat_us": 300.0, "j_hat_us": 60.0, "w_hat_us": [80.0] * 8, "keepalive": ka}
+    n = {}
+    for mode in ("naive_xproc", "alone"):
+        cond = ex.Condition(mode, mode, rung=2048, rung_idx=7)
+        meta = ex.run_block_condition(s, calib, cond, 0, str(tmp_path), seconds=0.2, order=0)
+        assert meta["valid"], meta["invalid_reason"]
+        n[mode] = summarize_block(load_block(str(tmp_path / f"{mode}_rep0.npz")), {})[
+            "n_keepalive"]
+    assert n["naive_xproc"] == 0 and n["alone"] > 400

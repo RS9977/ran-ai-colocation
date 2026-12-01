@@ -130,9 +130,9 @@ no browser video. Do not go past a red stop condition.
 | Stage | Command | Time | What you get | Stop if |
 |---|---|---|---|---|
 | 0. No GPU | `python -m pytest -m "not gpu"` then `slotguard sim` | 2 min | The bound holding (and breaking under a violated assumption) on the simulator; simulated plots | a test fails |
-| 1. Probe | `slotguard probe` | 4 min (P10 alone about 2 min 15 s) | `capabilities.json`; one line per check P1 to P10, then the P10 `decision:` line (is the slot slower on the GPU side when the GPU idles between slots, and does the keep-alive fix it) | P1, P3 (whole slot) or P4 fails, P7 fails (no RAN preset meets the guarantee conditions at any timing), or P10 fails (completion detection artefact). P7 WARN and P10 WARN are not stops |
-| 2. Calibrate | `slotguard calibrate --tenant matmul` (add `--keepalive` if P10 says `keepalive_gated`) | 3 to 10 min | `calib.json`: RAN preset and timing (presets are tried smallest first; relaxed to `T = 1 ms`, `D = 3 ms`, then `T = 2 ms`, `D = 6 ms`, if none meets the guarantee conditions), `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, feasibility line | calibration infeasible (the message lists the service-time percentiles per preset and timing), or a failed check |
-| 3. Demo | `slotguard demo` (with `--keepalive` if and only if the calibration used it) | under 10 min | `runs/<id>/plots/demo.png` for `alone`, `naive`, `naive_xproc`, `prio`, `chunk`, `static_tdm`, `slotguard-b0` from 10 s blocks | neither `naive` nor `naive_xproc` separates from `alone`: stop and rethink |
+| 1. Probe | `slotguard probe` | 3 min 30 s (P10 alone about 1 min 30 s) | `capabilities.json`; one line per check P1 to P10, then the P10 `decision:` line (is the slot slower on the GPU side when the GPU idles between slots, and does the keep-alive fix it) | P1, P3 (whole slot) or P4 fails, P7 fails (no RAN preset meets the guarantee conditions at any timing), or P10 fails (completion detection artefact). P7 WARN and P10 WARN are not stops |
+| 2. Calibrate | `slotguard calibrate --tenant matmul` (add `--keepalive` when P10 says `keepalive`) | 3 to 10 min | `calib.json`: RAN preset and timing (presets are tried smallest first; relaxed to `T = 1 ms`, `D = 3 ms`, then `T = 2 ms`, `D = 6 ms`, if none meets the guarantee conditions), `C_hat`, `J_hat`, `W_hat` per rung, disturbance rates, feasibility line | calibration infeasible (the message lists the service-time percentiles per preset and timing), or a failed check |
+| 3. Demo | `slotguard demo` (with `--keepalive` when P10 says `keepalive`; a run uses the keep-alive setting of its calibration) | under 10 min | `runs/<id>/plots/demo.png` for `alone`, `naive`, `naive_xproc`, `prio`, `chunk`, `static_tdm`, `slotguard-b0` from 10 s blocks | neither `naive` nor `naive_xproc` separates from `alone`: stop and rethink |
 | 4. First session | `slotguard run --tenant matmul` | about 1 h | All `matmul` conditions, 3 repetitions, both soaks, `claims.json`, five plots | session INCONCLUSIVE: fix the environment and repeat |
 | 5. Other tenants | `slotguard run --tenant mlp`, `slotguard run --tenant memcpy` | about 50 min each | Per-tenant results | as stage 4 |
 | 6. Combine | `slotguard analyze runs/A runs/B runs/C --out runs/combined`, then `slotguard plot runs/A runs/B runs/C --out runs/combined` | 1 min | Combined `claims.json` and figures | |
@@ -222,9 +222,18 @@ episode test alone cannot separate from the floor).
   than the slack `D - C_hat - J_hat - beta`, which at `beta = 0` is the slack of the RAN alone.
   `calib.quantile: 100` selects the older rule (maximum after excluding samples above
   `k_out * p99.9`).
-- Stall flags: a gap of more than 100 us between dispatcher loop iterations (not explained by a
-  launch call) flags every slot outstanding or released during it. Flagged slots are never removed;
-  counts are reported with and without them.
+- Stall flags: a slot or an AI / filler chunk carries the stall flag if the host did not observe it
+  for more than `timing.stall_us` (100 us) at any point up to its completion timestamp: a gap of
+  more than 100 us between dispatcher loop iterations (not explained by a launch call), or time lost
+  inside a completion query (the vCPU descheduled by the Windows host, or the driver blocking in the
+  event query), which delays the completion timestamp of the slot or chunk that was just found
+  done. Such a stall flags every slot and chunk outstanding during it and every slot whose nominal
+  release falls inside it. A long execution on the GPU is polled every microsecond and is never
+  flagged by this. Stall-flagged slots and chunks are excluded from the calibrated bounds (`C_1`,
+  `J_1`, `W_1`) and counted (`stall-flagged samples excluded`, `chunk samples excluded after a host
+  stall`); in the results they are never removed: counts are reported with and without them
+  (`n_miss_nostall`, `n_overrun_stall`), and the session-validity rule and claim C count only
+  events that a host stall does not explain.
 - Completion is polled before every release: a slot is dropped only if 8 slots are still outstanding
   after the poll, and a slot that finished just before a release is never counted as running.
 - Process setup: the dispatcher is pinned to one CPU (`timing.cpu_core`) and asks for `SCHED_FIFO`
@@ -233,17 +242,36 @@ episode test alone cannot separate from the floor).
 
 ## Keep-alive (opt-in)
 
-`--keepalive` (on `calibrate`, `demo` and `run`; config `platform.keepalive`) issues a small filler
-kernel (a 512 x 512 matmul) in the idle part of every period, under the same admission rule as an AI
-chunk at `beta = 0`: only when no slot is outstanding, never planned to cross a release, and never in
-place of an AI chunk. Its purpose is to keep a laptop GPU at a steady clock: such a GPU lowers its
-clock when it is idle for most of the period, and the RAN slot then runs slower (a server GPU under
-load does not scale its clock like this). It changes the experiment: the platform becomes "GPU +
-filler load", which is stated in the calibration output, in every block's metadata, in `summary.csv`
-(`keepalive`, `n_keepalive`, `n_ka_overrun`) and in the claim wording. The bound and its argument are
-unchanged (the filler is finished before the next release, like an AI chunk at `beta = 0`), and a run
-uses the keep-alive setting of its calibration. Costs: power and heat, and an AI chunk may wait for at
-most one running filler. Probe P10 measures whether it is needed and whether it works.
+`--keepalive` (on `calibrate`, `demo` and `run`; config `platform.keepalive`) runs a
+**free-running filler**: a small kernel (a 512 x 512 matmul) issued whenever no slot and no AI chunk
+is outstanding, in every in-process mode. The wrapped policy is always asked first, so the filler
+never takes an AI turn (nor the static reservation's turn); `naive`, `prio`, `chunk` and `ai_alone`
+keep the GPU busy with their own work and never issue a filler; `naive_xproc` is not wrapped (its
+child process keeps the GPU busy).
+
+Why: the clock of the reference laptop GPU follows the load (under WDDM, whatever the NVIDIA power
+setting). RAN alone, the GPU span of the smallest slot was x1.6 / x3.1 / x6.3 of its back-to-back
+value at `T` = 0.5 / 1 / 2 ms, so every mode that leaves the GPU idle (`alone`, `static_tdm`,
+`slotguard`) is measured on a slow clock. A server GPU under load does not idle; the filler gives the
+laptop that condition.
+
+Why not a gated filler (admitted only if it finishes before the next release, like an AI chunk at
+`beta = 0`): measured on the reference laptop, its admission bound, measured on a slowed GPU, no
+longer fits the period, so it was never admitted at `T` <= 1000 us (0.00 fillers per slot), and where
+it was admitted it left the span at x1.66. A slow clock makes the bound long and a long bound keeps
+the clock slow. The gated variant is kept in the code and its tests, but no command uses it.
+
+What it does to the claim: the results describe "this GPU with a background load that never lets
+it idle", which is stated in the calibration output, in every block's metadata, in `summary.csv`
+(`keepalive`, `n_keepalive`, `n_ka_overrun`), on every per-block line (`fillers=`) and in the claim
+wording. The RAN-alone floor and the calibration are measured with the filler running. The bound
+and its argument are unchanged: the filler is one more non-preemptive chunk; at a release at most
+one chunk is outstanding (an AI chunk, blocking at most `beta`, or one filler), the blocking of a
+slot by a running filler and the contention with it are inside the measured `C_1`, and a release
+delayed by a filler launch call is inside `J_1`. An AI chunk waits for at most one running filler.
+A run uses the keep-alive setting of its calibration; a calibration made with the gated filler of
+an earlier version is rejected (recalibrate). Costs: power and heat. Probe P10 measures whether it
+is needed and whether it works.
 
 ## Limitations
 
@@ -275,8 +303,11 @@ most one running filler. Probe P10 measures whether it is needed and whether it 
   sharing keeps more throughput but offers no bound of this kind.
 - **Non-splittable workloads.** A training step longer than `beta_max` is never admitted.
 - **Laptop GPU clock follows the load.** Without keep-alive the RAN-alone service time grows with the
-  idle fraction of the period (on the target laptop the median service time was about 0.45 T at
-  every period). With keep-alive the results describe the platform with the filler load.
+  idle fraction of the period: on the reference laptop the GPU span of the smallest slot was x1.6 /
+  x3.1 / x6.3 of its back-to-back value at `T` = 0.5 / 1 / 2 ms, and the median service time was
+  about 0.45 T at every period. With keep-alive the results describe the platform with the filler
+  load. The clock readout (`nvidia-smi.exe` through WSL interop) does not answer while the filler
+  saturates the GPU ("clock not readable (0 of N samples ...)"); the GPU span is the evidence.
 - **One GPU, one machine, one driver version.**
 
 ## What a real deployment would need

@@ -21,8 +21,9 @@ def _add_backend(p):
 
 def _add_keepalive(p):
     p.add_argument("--keepalive", action="store_true",
-                   help="opt-in: keep the GPU busy between slots with a filler kernel (changes "
-                        "the experiment; stated in every output)")
+                   help="opt-in: a free-running filler kernel keeps the GPU busy whenever no "
+                        "slot and no AI chunk is running (changes the experiment; stated in every "
+                        "output)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -110,7 +111,8 @@ def _nominal_calib(cfg) -> dict:
 
 
 def _keepalive_line(cfg, src: str = "") -> str:
-    return f"keep-alive: {'ON' if cfg.platform.keepalive.enabled else 'OFF'}{src}"
+    on = "ON (free-running filler)" if cfg.platform.keepalive.enabled else "OFF"
+    return f"keep-alive: {on}{src}"
 
 
 def _apply_keepalive(cfg, a) -> None:
@@ -227,8 +229,10 @@ def cmd_run(a) -> int:
     _apply_keepalive(cfg, a)
     if a.calib:
         # a run uses the keep-alive setting of its calibration (a file without the key: off)
-        from .experiment import load_calib
-        ka = load_calib(a.calib).get("keepalive") or {"enabled": False}
+        from .experiment import check_keepalive_mode, load_calib
+        calib = load_calib(a.calib)
+        check_keepalive_mode(calib)
+        ka = calib.get("keepalive") or {"enabled": False}
         if a.keepalive and not ka.get("enabled"):
             raise BadInput(f"--keepalive given but {a.calib} was calibrated without keep-alive: "
                            f"recalibrate with --keepalive")

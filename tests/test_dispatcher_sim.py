@@ -294,3 +294,93 @@ def test_slot_finishing_before_the_next_release_is_not_queued():
     assert np.array_equal(X, S)
     assert (log.s_done_ns[:-1] <= log.s_submit_done_ns[1:]).all()
     assert (log.s_start_ns == -1).all()          # a backend without started(): no start times
+
+
+# ------------------------------------------------------------------ stall rule: time lost in a poll
+
+LOST = 3_000 * US
+
+
+class _LoseTimeInDone:
+    """Wraps a backend: just before `done()` first returns True for handle `target`, the host
+    loses `LOST` (the virtual clock jumps), as when the vCPU is descheduled inside the query."""
+
+    def __init__(self, inner, clk, target):
+        self.inner, self.clk, self.target, self.fired = inner, clk, target, False
+        self.n_rungs = getattr(inner, "n_rungs", 0)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def done(self, h):
+        r = self.inner.done(h)
+        if r and h == self.target and not self.fired:
+            self.fired = True
+            self.clk.advance(LOST)
+        return r
+
+
+def _expected_late_flags(log, j):
+    """Slot j and every later slot whose nominal release is at or before j's completion
+    timestamp (the time the host resumed)."""
+    late = log.s_done_ns[j]
+    return {j} | {int(i) for i in np.flatnonzero(log.s_release_ns <= late) if i > j}
+
+
+def test_time_lost_inside_a_ran_completion_poll_is_a_stall():
+    from slotguard.calibrate import alone_stats
+    clk = FakeClock()
+    b = _LoseTimeInDone(SimBackend(clk, spec()), clk, 50)      # NoAI: handle = slot index
+    log = run_block(b, clk, NoAI(), n_slots=100, period_ns=T, stall_ns=100 * US)
+    assert b.fired and log.n_stalls == 1                       # counted once, not twice
+    flagged = set(np.flatnonzero(log.s_cpu_stall).tolist())
+    want = _expected_late_flags(log, 50)
+    assert flagged == want and {50, 51, 56} <= want and 57 not in want
+    assert log.c_stall.size == 0
+    m = alone_stats(log, 2.0, 99.9, 0.25)
+    assert m["split"]["u_max"] <= 100 + 5 * 2                  # stall_us + a few ticks
+    assert m["n_stall_excluded"] == len(want)
+    assert m["max_us"] < 1000                                  # the 3 ms are no service sample
+
+
+def test_time_lost_in_a_poll_while_a_release_is_due_flags_the_late_release():
+    clk = FakeClock()
+    inner = _JustBeforeRelease(clk, 5_000_000)
+    b = _LoseTimeInDone(inner, clk, 50)
+    log = run_block(b, clk, NoAI(), n_slots=100, period_ns=T, stall_ns=100 * US)
+    assert b.fired and log.n_stalls == 1
+    # slot 50's completion shows in the iteration that releases slot 51: 51 is launched late
+    assert log.s_submit_done_ns[51] > log.s_release_ns[51] + LOST - T
+    flagged = set(np.flatnonzero(log.s_cpu_stall).tolist())
+    assert 51 in flagged and flagged == _expected_late_flags(log, 50)
+
+
+def test_time_lost_inside_a_chunk_completion_poll_flags_that_chunk_only():
+    clk = FakeClock()
+    b = _LoseTimeInDone(SimBackend(clk, spec()), clk, 10)      # RAN disabled: handle = chunk
+    log = run_block(b, clk, FreeRun(0, depth=1), n_slots=200, period_ns=T, ran_enabled=False,
+                    stall_ns=100 * US, start_delay_ns=0)
+    assert b.fired and log.n_stalls == 1
+    assert log.c_stall.shape == log.c_issue_ns.shape and log.c_stall.dtype == np.int8
+    assert np.flatnonzero(log.c_stall).tolist() == [10]
+
+
+def test_loop_top_stall_flags_the_outstanding_chunk():
+    clk = FakeClock()
+    b = SimBackend(clk, spec())
+    at = 12_000 * US                                           # inside the third 5 ms chunk
+    clk.add_stall(at, 300 * US)
+    log = run_block(b, clk, FreeRun(1, depth=1), n_slots=100, period_ns=T, ran_enabled=False,
+                    stall_ns=100 * US, start_delay_ns=0)
+    assert log.n_stalls == 1
+    i = np.flatnonzero(log.c_stall).tolist()
+    assert len(i) == 1
+    assert log.c_issue_ns[i[0]] <= at <= log.c_done_ns[i[0]]
+
+
+def test_no_injected_stall_no_flag(cfg):
+    clk = FakeClock()
+    b = SimBackend(clk, default_spec("matmul", cfg, discipline="fifo", seed=2))
+    log = run_block(b, clk, FreeRun(3, depth=2), n_slots=400, period_ns=T)
+    assert log.n_stalls == 0 and log.c_stall.sum() == 0 and log.s_cpu_stall.sum() == 0
+    assert log.c_stall.shape == log.c_issue_ns.shape

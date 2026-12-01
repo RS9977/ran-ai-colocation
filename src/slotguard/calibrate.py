@@ -93,13 +93,13 @@ def _checked(log):
 
 
 def _ka_policy(session, inner, ka: dict | None):
-    """`inner` wrapped by the gated keep-alive when the calibration measures with it."""
+    """`inner` wrapped by the free-running keep-alive when the calibration measures with it."""
     if not ka:
         return inner
     sg = session.cfg.modes.slotguard
     return KeepAlive(inner, session.keepalive["idx"], w_ns=_ns(ka["w_us"]), l_ns=_ns(ka["l_us"]),
                      guard_ns=_ns(sg.guard_us), cpu_guard_ns=_ns(sg.cpu_guard_us),
-                     min_interval_ns=_ns(session.keepalive["min_interval_us"]))
+                     min_interval_ns=_ns(session.keepalive["min_interval_us"]), gated=False)
 
 
 def _clock_state(session):
@@ -107,25 +107,29 @@ def _clock_state(session):
     return fn() if fn is not None else None
 
 
-def filler_samples(log, idx: int, from_ns: int = 0) -> tuple[np.ndarray, np.ndarray]:
+def filler_samples(log, idx: int, from_ns: int = 0) -> tuple[np.ndarray, np.ndarray, int]:
     """Durations and launch-call times (us) of the finished keep-alive filler chunks issued at or
-    after `from_ns` (relative to t0; the end of the warm-up)."""
+    after `from_ns` (relative to t0; the end of the warm-up), and the number of those chunks
+    whose duration is excluded because they carry the stall flag (launch calls are kept)."""
     sel = (log.c_rung_idx == idx) & (log.c_done_ns >= 0) & (log.c_issue_ns >= from_ns)
-    return ((log.c_done_ns[sel] - log.c_issue_ns[sel]) / 1000.0,
-            (log.c_launch_done_ns[sel] - log.c_issue_ns[sel]) / 1000.0)
+    ok = sel & (log.c_stall == 0)
+    return ((log.c_done_ns[ok] - log.c_issue_ns[ok]) / 1000.0,
+            (log.c_launch_done_ns[sel] - log.c_issue_ns[sel]) / 1000.0,
+            int((sel & ~ok).sum()))
 
 
 def measure_alone(session, n_slots, levels=None, ka: dict | None = None) -> dict:
-    """Stage 1 for the current preset. `ka` (keep-alive on): `{"w_us", "l_us"}`, the filler is
-    issued between slots under the gated rule with these bounds, so `C_1` contains any blocking
-    of a slot by a late filler (the service time starts at the launch of the slot)."""
+    """Stage 1 for the current preset. `ka` (keep-alive on): `{"w_us", "l_us", "w_p50_us"}`, the
+    free-running filler is issued whenever no slot is outstanding, so `C_1` contains the blocking
+    of a slot by a running filler (the service time starts at the launch of the slot)."""
     c = session.cfg.calib
     warm = _warmup_slots(session)
     kw = _block_kwargs(session, int(n_slots), warm)
     lv = levels if levels is not None else levels_for("U", kw["n_slots"])
     if ka:
+        # the free-running filler runs back to back: size the log by its typical duration
         kw["chunk_capacity"] = chunk_capacity_for(kw["n_slots"], kw["n_slots"] * kw["period_ns"],
-                                                  _ns(ka["w_us"]) // 2)
+                                                  _ns(ka["w_p50_us"]))
     clock_before = _clock_state(session)
     with session.region():
         log = _checked(run_block(session.backend_for(False), session.clock,
@@ -134,9 +138,9 @@ def measure_alone(session, n_slots, levels=None, ka: dict | None = None) -> dict
     m = alone_stats(log, c.k_out, c.quantile, c.rho)
     m.update(clock_before=clock_before, clock_after=clock_after)
     if ka:
-        w, lt = filler_samples(log, session.keepalive["idx"], warm * kw["period_ns"])
-        m["ka_w_us"], m["ka_l_us"] = w, lt
-        m["ka_per_slot"] = float(w.size) / m["n"] if m["n"] else 0.0
+        w, lt, n_st = filler_samples(log, session.keepalive["idx"], warm * kw["period_ns"])
+        m["ka_w_us"], m["ka_l_us"], m["ka_n_stall_excluded"] = w, lt, n_st
+        m["ka_per_slot"] = float(w.size + n_st) / m["n"] if m["n"] else 0.0
     return m
 
 
@@ -206,13 +210,14 @@ def measure_rung(session, rung_idx, reps, *, min_s=None, warm_s=None) -> dict:
                                  period_ns=_ns(T), ran_enabled=False, max_chunks=total,
                                  chunk_capacity=total + 16, start_delay_ns=0))
     keep = np.arange(log.c_issue_ns.size) >= n_warm
-    ok = (log.c_done_ns >= 0) & keep
+    fin = (log.c_done_ns >= 0) & keep
+    ok = fin & (log.c_stall == 0)          # a chunk the host did not observe: no duration sample
     w = (log.c_done_ns[ok] - log.c_issue_ns[ok]) / 1000.0
     lt = ((log.c_launch_done_ns - log.c_issue_ns) / 1000.0)[keep]
     w1, eps, _ = bound_of(w, qt, k_out)
     l1, _, _ = bound_of(lt, qt, k_out)
     return {"w1_us": w1, "l1_us": l1, "eps_w": eps, "n": int(w.size), "n_warm": n_warm,
-            "w_p50_us": percentile_censored(w, 50)}
+            "w_p50_us": percentile_censored(w, 50), "n_stall_excluded": int((fin & ~ok).sum())}
 
 
 def measure_filler(session, reps, *, min_s=None, warm_s=None) -> dict:
@@ -235,7 +240,7 @@ def rehearse(session, c1_us, w1_us, l1_us, seconds, *, j1_us, ka: dict | None = 
     warm = _warmup_slots(session)
     kw = _block_kwargs(session, n_slots, warm)
     dur_ns = kw["n_slots"] * kw["period_ns"]
-    min_w = min(list(w1_us) + ([ka["w_us"] / 2] if ka else []))
+    min_w = min(list(w1_us) + ([ka["w_p50_us"]] if ka else []))
     cap = chunk_capacity_for(kw["n_slots"], dur_ns, _ns(min_w))
     with session.region():
         log = _checked(run_block(session.backend_for(True), session.clock,
@@ -252,21 +257,27 @@ def rehearse(session, c1_us, w1_us, l1_us, seconds, *, j1_us, ka: dict | None = 
     nr = len(w1_us)
     w_rh, l_rh, rehearsed = [None] * nr, [None] * nr, [False] * nr
     cdone = log.c_done_ns >= 0
+    cok = cdone & (log.c_stall == 0)
+    n_cst = 0
     for c in range(nr):
         sel = (log.c_rung_idx == c) & cdone
-        if sel.any():
+        ok = sel & cok
+        n_cst += int((sel & ~ok).sum())
+        if ok.any():
             rehearsed[c] = True
-            w_rh[c] = bound_of((log.c_done_ns[sel] - log.c_issue_ns[sel]) / 1000.0, qt, k_out)[0]
+            w_rh[c] = bound_of((log.c_done_ns[ok] - log.c_issue_ns[ok]) / 1000.0, qt, k_out)[0]
             l_rh[c] = bound_of((log.c_launch_done_ns[sel] - log.c_issue_ns[sel]) / 1000.0,
                                qt, k_out)[0]
     out = {"c_rh_us": c_rh, "j_rh_us": j_rh, "eps_c": eps_c, "eps_j": eps_j, "w_rh_us": w_rh,
            "l_rh_us": l_rh, "rehearsed": rehearsed, "n_stall_excluded": int((ms & st).sum()),
            "n_chunks": int((log.c_rung_idx < nr).sum()), "misses": int((~fin[ms]).sum())}
     if ka:
-        w, lt = filler_samples(log, session.keepalive["idx"], warm * kw["period_ns"])
+        w, lt, n_st = filler_samples(log, session.keepalive["idx"], warm * kw["period_ns"])
         out["ka_w_rh_us"] = bound_of(w, qt, k_out)[0] if w.size else None
         out["ka_l_rh_us"] = bound_of(lt, qt, k_out)[0] if lt.size else None
-        out["n_keepalive"] = int(w.size)
+        out["n_keepalive"] = int(w.size + n_st)
+        n_cst += n_st
+    out["n_chunk_stall_excluded"] = n_cst
     return out
 
 
@@ -336,10 +347,11 @@ def keepalive_entry(cfg, filler: dict | None, stage1: dict | None, rehearsal: di
     ws = [filler["w1_us"], b(stage1.get("ka_w_us")), rehearsal.get("ka_w_rh_us") or 0.0]
     ls = [filler["l1_us"], b(stage1.get("ka_l_us")), rehearsal.get("ka_l_rh_us") or 0.0]
     ka = cfg.platform.keepalive
-    return {"enabled": True, "size": int(ka.size), "min_interval_us": float(ka.min_interval_us),
-            "w1_us": filler["w1_us"], "l1_us": filler["l1_us"], "w_hat_us": g * max(ws),
-            "l_hat_us": g * max(ls), "per_slot": float(stage1.get("ka_per_slot") or 0.0),
-            "eps_w": filler["eps_w"]}
+    return {"enabled": True, "mode": "free", "size": int(ka.size),
+            "min_interval_us": float(ka.min_interval_us),
+            "w1_us": filler["w1_us"], "l1_us": filler["l1_us"], "w_p50_us": filler["w_p50_us"],
+            "w_hat_us": g * max(ws), "l_hat_us": g * max(ls),
+            "per_slot": float(stage1.get("ka_per_slot") or 0.0), "eps_w": filler["eps_w"]}
 
 
 def assemble(cfg, timing, alone, rungs, rehearsal, keepalive: dict | None = None) -> dict:
@@ -506,9 +518,13 @@ def calibrate(session, *, short: bool) -> dict:
     measured: dict = {}
     tried: list = []
     filler = ka = None
+    n_cst = 0                     # chunk duration samples excluded after a host stall
     if getattr(session, "keepalive", None):
         filler = measure_filler(session, chunk_reps, min_s=rung_min)       # stage 0
-        ka = {"w_us": 2.0 * filler["w1_us"], "l_us": 2.0 * filler["l1_us"]}
+        n_cst += filler["n_stall_excluded"]
+        # free-running (no admission test): these feed only the static reservation's turn test
+        # and, with the p50, the chunk-log capacity
+        ka = {"w_us": filler["w1_us"], "l_us": filler["l1_us"], "w_p50_us": filler["w_p50_us"]}
 
     def measure(p):
         session.use_preset(p)
@@ -561,12 +577,15 @@ def calibrate(session, *, short: bool) -> dict:
         rr["l1_us"].append(m["l1_us"])
         rr["eps_w"].append(m["eps_w"])
         rr["w_p50_us"].append(m["w_p50_us"])
+        n_cst += m["n_stall_excluded"]
     reh = rehearse(session, sel["c1_us"], rr["w1_us"], rr["l1_us"], rehearsal_s,
                    j1_us=sel["j1_us"], ka=ka)
     calib = assemble(cfg, session.timing, alone, rr, reh,
                      keepalive_entry(cfg, filler, sel, reh) if filler else None)
+    n_cst += reh["n_chunk_stall_excluded"] + int(sel.get("ka_n_stall_excluded", 0))
     calib.update(created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), tenant=tenant.name,
-                 short=bool(short), simulated=bool(session.simulated))
+                 short=bool(short), simulated=bool(session.simulated),
+                 n_chunk_stall_excluded=n_cst)
     print_calibration(calib)
     return calib
 
@@ -594,12 +613,13 @@ def print_calibration(calib: dict) -> None:
     print(f"calibration{sim}: preset {calib['ran']['preset']}, T = {t['period_us']:.0f} us, "
           f"D = {t['deadline_us']:.0f} us, D' = {t['tight_deadline_us']:.0f} us"
           + (" (RELAXED timing)" if t["relaxed"] else "")
-          + (" | keep-alive ON" if ka.get("enabled") else ""))
+          + (" | keep-alive ON (free-running filler)" if ka.get("enabled") else ""))
     if ka.get("enabled"):
-        print(f"  keep-alive: filler matmul n = {ka['size']}, W_hat = {ka['w_hat_us']:.1f} us, "
-              f"L_hat = {ka['l_hat_us']:.1f} us, {ka['per_slot']:.2f} per slot; the GPU is kept "
-              f"busy between slots (opt-in; the results describe this platform with the filler "
-              f"load)")
+        print(f"  keep-alive: free-running filler matmul n = {ka['size']} (W p50 = "
+              f"{_v(ka.get('w_p50_us'))} us, W_hat = {ka['w_hat_us']:.1f} us), "
+              f"{ka['per_slot']:.2f} per slot; the GPU is never idle between slots, and the "
+              f"blocking of a slot by a running filler is inside C_1 (opt-in; the results "
+              f"describe this platform with the filler load)")
     print(f"  C_hat = {calib['c_hat_us']:.1f} us, J_hat = {calib['j_hat_us']:.1f} us, "
           f"bound at beta = 0: {calib['c_hat_us'] + calib['j_hat_us']:.1f} us")
     print("  rung    W p50 us    W_1 us   W_hat us  L_hat us  rehearsed")
@@ -617,7 +637,9 @@ def print_calibration(calib: dict) -> None:
     print(f"  disturbance rule: {rule}; samples above the quantile: eps_C = "
           f"{calib['eps_c']:.2e}, eps_J = {calib['eps_j']:.2e}"
           + (f"; RAN-alone slots above (1 + rho) * C_1: {em:.2e}" if em is not None else "")
-          + f"; stall-flagged samples excluded: {calib['n_stall_excluded']}")
+          + f"; stall-flagged samples excluded: {calib['n_stall_excluded']}"
+          + f"; chunk samples excluded after a host stall: "
+            f"{calib.get('n_chunk_stall_excluded', 0)}")
     ch = calib["checks"]
     bad = "FAILED (session INCONCLUSIVE)"
     print(f"  check A4 (C_hat <= T): {'ok' if ch['a4_c_hat_le_period'] else bad}; "

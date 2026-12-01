@@ -105,15 +105,16 @@ def test_started_keepalive_block_and_clock_state(session):
                 break
         assert start is True
     be.drain()
-    # a 2 s block with the gated keep-alive logs filler chunks and start times
+    # a 2 s block with the free-running keep-alive logs filler chunks and start times
     pol = KeepAlive(NoAI(), be.n_rungs, w_ns=600_000, l_ns=100_000, guard_ns=20_000,
-                    cpu_guard_ns=10_000)
+                    cpu_guard_ns=10_000, gated=False)
     with session.region():
         log = run_block(be, session.clock, pol, n_slots=1000, period_ns=2_000_000,
                         chunk_capacity=400_000)
     fin = log.s_done_ns >= 0
     assert log.completed and not log.chunk_log_full and fin.all()
     assert (log.c_rung_idx == be.n_rungs).sum() > 100 and pol.n_keepalive > 100
+    assert log.c_stall.shape == log.c_issue_ns.shape
     assert (log.s_start_ns[fin] >= 0).mean() > 0.5
     assert (log.s_done_lo_ns[fin] <= log.s_done_ns[fin]).all()
     d = read(session.cfg.platform.nvidia_smi_exe)

@@ -204,14 +204,21 @@ class KeepAlive(_Base):
     """Opt-in keep-alive: issue a small filler kernel (index `ka_idx`) when the wrapped policy
     issues nothing, so that a laptop GPU does not lower its clock in the idle part of the period.
 
-    The wrapped policy is always asked first, and a filler is not issued if it could still run
-    when the wrapped policy plans to issue later in the period (`next_issue_ns`, the static
-    reservation's offset), so the filler never takes an AI turn. Gated (the
-    default, the only setting reachable from the config) admits the filler under the rules of the
-    gated policy with beta = 0: RAN idle (R1), `now + W + guard <= r_next` (R3, never planned to
-    cross a release) and `now + L + cpu_guard <= r_next` (R4). `gated=False` ("free") ignores the
-    release and is a probe diagnostic only. Filler completions are not passed to the wrapped
-    policy (its adaptation judges AI chunks only)."""
+    The wrapped policy is always asked first, a filler is never issued while a slot is
+    outstanding (R1), and a filler is not issued if it could still run when the wrapped policy
+    plans to issue later in the period (`next_issue_ns`, the static reservation's offset), so the
+    filler never takes an AI turn. Filler completions are not passed to the wrapped policy (its
+    adaptation judges AI chunks only).
+
+    `gated=False` (free-running) is what calibrate, run, demo and probe use: the filler ignores
+    the release, so the GPU is never idle between slots. The bound is unchanged: with a wrapped
+    policy of depth 1 at most one chunk is outstanding at a release (an AI chunk, blocking at
+    most beta by R3, or one filler), the blocking by a running filler and the contention with it
+    are inside the measured `C_1`, and a release delayed by a filler launch call is inside `J_1`.
+    `gated=True` admits the filler under the gated rules with beta = 0 (R1, R3 never planned to
+    cross a release, R4). It is kept as a tested alternative that a GPU whose clock follows the
+    load cannot use: its admission bound, measured on the slowed GPU, no longer fits the period,
+    so the filler is not admitted and the clock stays slow (the threshold is circular)."""
 
     def __init__(self, inner, ka_idx: int, *, w_ns: int, l_ns: int, guard_ns: int,
                  cpu_guard_ns: int, min_interval_ns: int = 0, gated: bool = True) -> None:

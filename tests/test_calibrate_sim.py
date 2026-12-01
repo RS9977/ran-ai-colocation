@@ -262,26 +262,43 @@ def test_clock_model_gives_a_constant_busy_fraction_and_the_split_shows_it(cfg):
         assert m["clock_before"] is None and m["clock_after"] is None
 
 
-def test_keepalive_restores_the_service_time_under_the_clock_model(cfg, monkeypatch, capsys):
+def test_keepalive_restores_the_service_time_under_the_clock_model(cfg, monkeypatch, capsys,
+                                                                   tmp_path):
     from slotguard import calibrate as cm
+    from slotguard.backend_sim import filler_service_us
+    from slotguard.experiment import Condition, run_block_condition
     orig = cm.measure_filler
     # virtual time starts cold: force the filler's warm prefix (the argument exists for this)
     monkeypatch.setattr(cm, "measure_filler", lambda s, reps, **kw: orig(s, reps, warm_s=0.3))
     off = calibrate(make_session(_relaxed(cfg, False), "matmul", "sim", sim_spec_fn=_dvfs),
                     short=False)
     capsys.readouterr()
-    on = calibrate(make_session(_relaxed(cfg, True), "matmul", "sim", sim_spec_fn=_dvfs),
-                   short=False)
+    s = make_session(_relaxed(cfg, True), "matmul", "sim", sim_spec_fn=_dvfs)
+    on = calibrate(s, short=False)
     out = capsys.readouterr().out
+    nominal, filler = 145.0, filler_service_us(512)                # M: 130 to 160 us; 80 us
     assert off["ran"]["presets"]["M"]["p50_us"] > 400               # 0.45 T
-    assert 130 <= on["ran"]["presets"]["M"]["p50_us"] <= 1.1 * 145  # back to nominal
+    assert 130 <= on["ran"]["presets"]["M"]["p50_us"] <= 160 + filler   # nominal + one filler
     ka = on["keepalive"]
-    assert set(ka) == {"enabled", "size", "min_interval_us", "w1_us", "l1_us", "w_hat_us",
-                       "l_hat_us", "per_slot", "eps_w"}
-    assert ka["enabled"] is True and ka["size"] == 512 and ka["per_slot"] > 0
+    assert set(ka) == {"enabled", "mode", "size", "min_interval_us", "w1_us", "l1_us",
+                       "w_p50_us", "w_hat_us", "l_hat_us", "per_slot", "eps_w"}
+    assert ka["enabled"] is True and ka["mode"] == "free" and ka["size"] == 512
+    assert ka["per_slot"] > 1 and 0.95 * filler <= ka["w_p50_us"] <= ka["w1_us"]
     assert ka["w_hat_us"] >= 1.25 * ka["w1_us"] and ka["l_hat_us"] >= 1.25 * ka["l1_us"]
-    assert "| keep-alive ON" in out and "keep-alive: filler matmul n = 512" in out
+    assert "| keep-alive ON (free-running filler)" in out
+    assert "keep-alive: free-running filler matmul n = 512 (W p50 = " in out
+    assert "the blocking of a slot by a running filler is inside C_1" in out
+    assert "chunk samples excluded after a host stall: 0" in out
+    assert on["n_chunk_stall_excluded"] == 0
     assert all(on["checks"].values())
+    # the GPU span is back within 25 % of nominal with the filler running
+    m = cm.measure_alone(s, 2000, ka={"w_us": ka["w1_us"], "l_us": ka["l1_us"],
+                                      "w_p50_us": ka["w_p50_us"]})
+    assert m["split"]["g_p50"] <= 1.25 * nominal and m["ka_per_slot"] > 1
+    # a 30 s block of virtual time (fillers back to back) does not fill the chunk log
+    meta = run_block_condition(s, on, Condition("alone", "alone"), 0, str(tmp_path), seconds=30,
+                               order=0)
+    assert meta["valid"] and not meta["chunk_log_full"], meta["invalid_reason"]
 
 
 def test_keepalive_off_issues_no_filler(sim_calib, capsys):

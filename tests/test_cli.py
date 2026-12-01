@@ -127,26 +127,62 @@ def test_keepalive_on_the_simulated_backend(tmp_path, monkeypatch, capsys):
     assert main(["calibrate", "--tenant", "matmul", "--backend", "sim", "--keepalive", "--out",
                  "c1.json"]) == 0
     out = capsys.readouterr().out
-    assert "| keep-alive ON" in out and "keep-alive: filler matmul n = 512" in out
-    assert json.load(open("c1.json"))["keepalive"]["enabled"] is True
+    assert "| keep-alive ON (free-running filler)" in out
+    assert "keep-alive: free-running filler matmul n = 512 (W p50 = " in out
+    ka = json.load(open("c1.json"))["keepalive"]
+    assert ka["enabled"] is True and ka["mode"] == "free" and ka["w_p50_us"] > 0
     # a run takes the keep-alive setting of its calibration file
     run = ["run", "--tenant", "matmul", "--backend", "sim", "--modes", "slotguard", "--reps", "1",
            "--no-soak", "--out", "runs"]
     assert main(run + ["--calib", "c1.json"]) == 0
     out = capsys.readouterr().out
-    assert "keep-alive: ON (from the calibration file)" in out
-    assert "with a keep-alive filler load between slots" in out
+    assert "keep-alive: ON (free-running filler) (from the calibration file)" in out
+    assert "with a free-running keep-alive filler as background load" in out
     rd = next((tmp_path / "runs").iterdir())
     blocks = [json.loads(str(np.load(f)["meta_json"])) for f in (rd / "blocks").glob("*.npz")]
     assert blocks and all(m["keepalive"]["enabled"] for m in blocks)
     assert main(run + ["--calib", "c1.json", "--dry-run"]) == 0
-    assert "keep-alive: ON (from the calibration file)" in capsys.readouterr().out
+    assert "keep-alive: ON (free-running filler) (from the calibration file)" in \
+        capsys.readouterr().out
     assert main(run + ["--calib", "c0.json", "--keepalive"]) == 4
     assert "recalibrate with --keepalive" in capsys.readouterr().err
+    # a calibration with the gated keep-alive of an earlier version (no "mode") is rejected
+    old = json.load(open("c1.json"))
+    del old["keepalive"]["mode"]
+    json.dump(old, open("c_old.json", "w"))
+    assert main(run + ["--calib", "c_old.json"]) == 4
+    assert "gated keep-alive of an earlier version: recalibrate" in capsys.readouterr().err
+    from slotguard.experiment import check_keepalive, make_session, sim_config
+    from slotguard.config import load_config
+    from slotguard.errors import BadInput
+    c = sim_config(load_config(None))
+    c.platform.keepalive.enabled = True
+    with pytest.raises(BadInput, match="earlier version"):
+        check_keepalive(make_session(c, "matmul", "sim"), old)
 
 
 def test_demo_keepalive_on_the_simulated_backend(tmp_path, capsys):
+    import csv
+    import json
     assert main(["demo", "--keepalive", "--backend", "sim", "--out", str(tmp_path)]) == 0
     out = capsys.readouterr().out
-    assert "| keep-alive ON" in out and "\nkeep-alive: ON\n" in out
-    assert "claim C: PASS" in out and "keep-alive filler load" in out
+    assert "| keep-alive ON (free-running filler)" in out
+    assert "\nkeep-alive: ON (free-running filler)\n" in out
+    assert "claim C: PASS" in out and "free-running keep-alive filler as background load" in out
+    rd = next(p for p in tmp_path.iterdir() if p.is_dir())
+    assert (rd / "plots" / "demo.png").stat().st_size > 1000
+    with open(rd / "summary.csv") as fh:
+        rows = {r["cond_id"]: r for r in csv.DictReader(fh)}
+    # the filler runs where the GPU would idle; modes that keep it busy never issue one
+    for cond in ("alone", "static_tdm", "slotguard-b0"):
+        assert int(rows[cond]["n_keepalive"]) > 0, cond
+        assert f"] {cond:<24} rep0 " in out and "fillers=0 " not in next(
+            ln for ln in out.splitlines() if f"] {cond:<24} rep0 " in ln)
+    for cond in ("naive", "prio", "chunk-r256", "ai_alone"):
+        assert int(rows[cond]["n_keepalive"]) == 0, cond
+    assert int(rows["alone"]["n_keepalive"]) > int(rows["alone"]["n_slots"])
+    for f in (rd / "blocks").glob("*.npz"):
+        with np.load(f) as z:
+            assert z["c_stall"].dtype == np.int8 and z["c_stall"].shape == z["c_rung"].shape
+            m = json.loads(str(z["meta_json"]))
+        assert m["keepalive"]["enabled"] and m["keepalive"]["mode"] == "free"

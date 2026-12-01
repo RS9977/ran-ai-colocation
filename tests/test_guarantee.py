@@ -254,3 +254,45 @@ def test_keepalive_does_not_take_the_static_reservation_turn(cfg):
     assert (~ka).sum() == plain.c_issue_ns.size > 150         # one static chunk per slot
     R, _, _ = resp(log)
     assert R.max() <= c + j
+
+
+@pytest.mark.parametrize("discipline", ["fifo", "prio"])
+@pytest.mark.parametrize("beta_us", [0, 200])
+def test_keepalive_free_keeps_the_bound_with_the_filler_inside_c_hat(cfg, discipline, beta_us):
+    # The free-running filler (what calibrate / run / demo use) ignores the release. It is one
+    # more non-preemptive chunk: at a release at most one chunk is outstanding (depth 1), either
+    # an AI chunk (blocking <= beta by R3) or one filler, whose blocking is inside C_hat because
+    # C_1 is measured with the filler running. C_hat := C + W_filler; a release delayed by a
+    # filler launch call is inside J_hat := J + L_filler.
+    from slotguard.policy import KeepAlive
+    sp = _with_filler(default_spec("matmul", cfg, discipline=discipline, seed=9))
+    c, j, w, ll = bounds(sp)
+    c_hat = c + int(sp.ka_service_us[1] * US)
+    j_hat = j + int(sp.ka_launch_us[1] * US)
+    inner = Gated(w_hat_ns=w, l_hat_ns=ll, c_hat_ns=c_hat, j_hat_ns=j_hat, period_ns=T,
+                  deadline_ns=D, beta_ns=beta_us * US)
+    pol = KeepAlive(inner, len(sp.ai_service_us), w_ns=0, l_ns=0, guard_ns=20 * US,
+                    cpu_guard_ns=10 * US, gated=False)
+    log = run(sp, pol, n=400)
+    ka = log.c_rung_idx == len(sp.ai_service_us)
+    assert ka.sum() > 400 and pol.n_keepalive == ka.sum()          # several per slot
+    if beta_us:
+        assert (~ka).sum() > 10                                    # AI chunks ran as well
+    assert np.isnan(log.c_wcet_us[ka]).all()                        # no admission bound
+    # never two chunks outstanding: AI chunks are never outstanding together with a filler
+    assert log.max_ai_outstanding == 1
+    fin = log.c_done_ns >= 0
+    assert (log.c_issue_ns[1:] >= log.c_done_ns[:-1])[fin[:-1]].all()
+    # A1 for AI chunks; A1 for slots with the filler blocking inside C_hat; A2
+    unplanned = ~ka & (log.c_planned_cross == 0) & fin
+    dur = log.c_done_ns - log.c_issue_ns
+    assert (dur[unplanned] <= log.c_wcet_us[unplanned] * 1000).all()
+    R, J, X = resp(log)
+    prev_idle = np.ones(R.size, bool)
+    prev_idle[1:] = (log.s_done_ns[:-1] >= 0) & (log.s_done_ns[:-1] <= log.s_submit_start_ns[1:])
+    assert X[prev_idle & (log.s_ai_out == 1)].size > 100            # launched next to a chunk
+    if not beta_us:          # beta = 0: a chunk outstanding at a release can only be a filler
+        assert X[prev_idle].max() <= c_hat
+    assert J.max() <= j_hat
+    assert R.max() <= c_hat + inner.beta_ns + j_hat
+    assert log.s_dropped.sum() == 0

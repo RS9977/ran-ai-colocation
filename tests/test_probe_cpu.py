@@ -107,8 +107,9 @@ def _p10(cfg, monkeypatch, *, dvfs=None, late_done=False):
             pass
 
         def done(self, h):
-            # a completion that the host can only see in the second half of every 1 ms
-            return super().done(h) and (not late_done or fake.peek() % 1_000_000 >= 500_000)
+            # a completion that the host sees only 100 us after it happened (at every period:
+            # a phase-dependent window would depend on how long the earlier conditions ran)
+            return super().done(h) and (not late_done or fake.peek() >= self._finish[h] + 100_000)
 
     @contextlib.contextmanager
     def region(cfg, **kw):
@@ -128,18 +129,23 @@ def _p10(cfg, monkeypatch, *, dvfs=None, late_done=False):
                            sleep=lambda s: fake.advance(int(s * 1e9)))
 
 
-def test_p10_clock_model_slow_down_restored_by_gated_keepalive(cfg, monkeypatch):
+def test_p10_clock_model_slow_down_restored_by_free_keepalive(cfg, monkeypatch):
     r = _p10(cfg, monkeypatch, dvfs=(20000, 0.45, 50.0))
     d = r.data
-    assert r.status == "WARN" and d["decision"] == "keepalive_gated"
-    assert d["preset"] == "XXS" and len(d["rows"]) == 9 and d["g_hot"] == HOT
+    assert r.status == "WARN" and d["decision"] == "keepalive"
+    assert d["preset"] == "XXS" and len(d["rows"]) == 6 and d["g_hot"] == HOT
+    assert {x["keepalive"] for x in d["rows"]} == {"off", "free"}
     for T in (500, 1000, 2000):
         assert f"T = {T} us x" in r.summary                      # the factor per period
         off = next(x for x in d["rows"] if x["T_us"] == T and x["keepalive"] == "off")
-        on = next(x for x in d["rows"] if x["T_us"] == T and x["keepalive"] == "gated")
-        assert off["g_last"] > 0.4 * T and on["g_p50"] <= 1.25 * HOT and on["ka_per_slot"] > 0
+        on = next(x for x in d["rows"] if x["T_us"] == T and x["keepalive"] == "free")
+        assert off["g_last"] > 0.4 * T and on["g_p10"] <= 1.25 * HOT and on["ka_per_slot"] > 1
         assert off["ka_per_slot"] == 0 and off["eg_p50"] < 10 and off["u_p99"] < 10
-    assert d["decision_line"].startswith("decision: keepalive_gated: ")
+    assert d["decision_line"].startswith("decision: keepalive: ")
+    assert "calibrate and run with --keepalive" in d["decision_line"]
+    assert "keep-alive off/free" in r.summary and "filler W p50/p99.9 " in r.summary
+    assert 76 <= d["w_ka_p50_us"] <= d["w_ka_p999_us"]
+    assert "calibrate and run with --keepalive" in r.action
     assert "clock during B: SM 2100 MHz P0" in r.summary
     assert "does not explain it" in r.summary         # the fake sampler reports a fixed clock
 
@@ -162,10 +168,10 @@ def _vrow(T, mode, g, *, g_last=None, g_p10=None, eg=2.0, u=3.0, a=20.0, clk=Non
             "a_p50": a, "clock": clk}
 
 
-def _rows(off, gated, free, clk=None):
+def _rows(off, free, clk=None):
     out = []
-    for T, o, gt, f in zip((500, 1000, 2000), off, gated, free):
-        out += [_vrow(T, "off", o, clk=clk), _vrow(T, "gated", gt), _vrow(T, "free", 300, g_p10=f)]
+    for T, o, f in zip((500, 1000, 2000), off, free):
+        out += [_vrow(T, "off", o, clk=clk), _vrow(T, "free", 300, g_p10=f)]
     return out
 
 
@@ -173,36 +179,41 @@ def test_clock_verdict_pure_cases():
     from slotguard.probe import clock_verdict
     hot = {"sm_mhz_p50": 2100.0}
     slow = (200.0, 400.0, 800.0)                     # hot reference 100 us
-    st, text, dec = clock_verdict(_rows(slow, (300, 300, 300), (110, 110, 110)), 100.0, hot)
-    assert (st, dec) == ("WARN", "keepalive_free_only") and "clock not readable" in text
-    st, text, dec = clock_verdict(_rows(slow, (300, 300, 300), (300, 300, 300)), 100.0, hot)
+    st, text, dec = clock_verdict(_rows(slow, (110, 110, 110)), 100.0, hot)
+    assert (st, dec) == ("WARN", "keepalive") and "clock not readable" in text
+    assert text.endswith("calibrate and run with --keepalive")
+    assert "at every period with a slow-down (500, 1000, 2000 us)" in text
+    st, text, dec = clock_verdict(_rows(slow, (300, 300, 300)), 100.0, hot)
     assert (st, dec) == ("WARN", "keepalive_ineffective")
-    st, text, dec = clock_verdict(_rows(slow, (300, 110, 110), (110, 110, 110)), 100.0, hot)
-    assert dec == "keepalive_gated" and "1000, 2000 us but not at 500 us" in text
-    st, text, dec = clock_verdict(_rows(slow, (110, 110, 110), (300, 300, 300)), 100.0, hot)
-    assert dec == "keepalive_gated" and "every period" in text
-    st, text, dec = clock_verdict(_rows((100, 105, 110), (300,) * 3, (300,) * 3), 100.0, hot)
+    st, text, dec = clock_verdict(_rows(slow, (300, 110, 110)), 100.0, hot)
+    assert dec == "keepalive_ineffective" and "does not restore the GPU span at 500 us" in text
+    # a period without a slow-down needs no restoring
+    st, text, dec = clock_verdict(_rows((105.0, 400.0, 800.0), (300, 110, 110)), 100.0, hot)
+    assert (st, dec) == ("WARN", "keepalive")
+    st, text, dec = clock_verdict(_rows((100, 105, 110), (300,) * 3), 100.0, hot)
     assert (st, dec) == ("PASS", "not_needed")
     # missing rows or no hot reference
-    rows = [r for r in _rows(slow, (110,) * 3, (110,) * 3) if r["T_us"] != 1000.0
-            or r["keepalive"] != "off"]
+    rows = [r for r in _rows(slow, (110,) * 3) if r["T_us"] != 1000.0 or r["keepalive"] != "off"]
     assert clock_verdict(rows, 100.0, hot)[2] == "undetermined"
-    assert clock_verdict(_rows(slow, (110,) * 3, (110,) * 3), None, hot)[2] == "undetermined"
+    assert clock_verdict(_rows(slow, (110,) * 3), None, hot)[2] == "undetermined"
     assert clock_verdict([], 100.0, hot)[2] == "undetermined"
     # the sampled clock explains the factor, or does not; unreadable
-    rows = _rows(slow, (110,) * 3, (110,) * 3, clk={"sm_mhz_p50": 1050.0})
+    rows = _rows(slow, (110,) * 3, clk={"sm_mhz_p50": 1050.0})
     text = clock_verdict(rows, 100.0, hot)[1]
     assert "T = 500 us x2.00, consistent with clock scaling" in text
     assert "T = 2000 us x8.00, the reported SM clock does not explain it" in text
     assert "clock not readable" in clock_verdict(rows, 100.0, {"sm_mhz_p50": None})[1]
     # detection artefact: host exec - G or the detection uncertainty too large (off rows only)
-    rows = _rows(slow, (110,) * 3, (110,) * 3)
+    rows = _rows(slow, (110,) * 3)
     rows[0]["eg_p50"] = 45.0                         # > max(30, 0.2 * 200)
     assert clock_verdict(rows, 100.0, hot)[:3:2] == ("FAIL", "detection_artefact")
-    rows = _rows(slow, (110,) * 3, (110,) * 3)
-    rows[3]["u_p99"] = 31.0
+    rows = _rows(slow, (110,) * 3)
+    rows[2]["u_p99"] = 31.0                          # T = 1000 us, keep-alive off
     assert clock_verdict(rows, 100.0, hot)[2] == "detection_artefact"
+    rows = _rows(slow, (110,) * 3)
+    rows[3]["u_p99"] = 31.0                          # a free row: not judged
+    assert clock_verdict(rows, 100.0, hot)[2] == "keepalive"
     # launch latency note
-    rows = _rows(slow, (110,) * 3, (110,) * 3)
-    rows[6]["a_p50"] = 50.0
+    rows = _rows(slow, (110,) * 3)
+    rows[4]["a_p50"] = 50.0                          # T = 2000 us, keep-alive off
     assert "wake-up latency" in clock_verdict(rows, 100.0, hot)[1]

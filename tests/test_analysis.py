@@ -16,7 +16,7 @@ LITERAL_COLUMNS = [
     "n_overrun", "bound_us", "n_bound_viol", "n_bound_episodes", "tightness", "n_exceed_c",
     "n_exceed_j", "backoffs", "c_hat_us", "j_hat_us", "temp_start", "temp_end", "mem_peak_mb",
     "stalls", "valid", "g_p50", "g_first", "g_last", "det_unc_p99", "keepalive", "n_keepalive",
-    "n_ka_overrun", "clk_sm_start", "clk_sm_end",
+    "n_ka_overrun", "clk_sm_start", "clk_sm_end", "n_overrun_stall",
 ]
 
 
@@ -178,6 +178,23 @@ def test_all_pass_clean():
     assert "platform floor" in c["claims"]["C"]["wording"]
     assert c["not_run"] == ["mlp", "memcpy"]
     assert c["valid_for_claims"] is True
+
+
+def _alone_episodes(n_ns):
+    """Every alone block with three miss episodes, of which `n_ns` are not stall-flagged."""
+    s = session()
+    for r in s.rows:
+        if r["mode"] == "alone":
+            r["_ev"]["D"] = {"n": 3, "ep": 3, "n_ns": n_ns, "ep_ns": n_ns}
+    return s
+
+
+def test_alone_miss_episodes_explained_by_host_stalls_keep_the_session_valid():
+    st = evaluate_claims([_alone_episodes(0)])["sessions"][0]
+    assert st["status"] == "OK" and st["e0"] == 21 and st["e0_nostall"] == 0
+    st = evaluate_claims([_alone_episodes(3)])["sessions"][0]
+    assert st["status"] == "INCONCLUSIVE" and st["e0_nostall"] == 21
+    assert any("not explained by a host stall" in r for r in st["reasons"])
 
 
 def _with_xg(pairs, calib=None):
@@ -430,11 +447,24 @@ def test_summarize_block_counts_filler_chunks_apart():
     assert row["g_last"] != ""
 
 
+def test_stall_flagged_chunk_overruns_are_counted_apart():
+    from slotguard.analysis import summarize_block
+    b = _summary_block()
+    b.arrays["c_stall"] = np.array([0, 1, 1, 0, 0], np.int8)    # a filler and rung 32
+    row = summarize_block(b, {})
+    assert row["n_overrun"] == 0 and row["n_overrun_stall"] == 1
+    assert row["n_ka_overrun"] == 1 and row["n_keepalive"] == 3 and row["n_chunks"] == 2
+    b.arrays["c_stall"] = np.zeros(5, np.int8)
+    row = summarize_block(b, {})
+    assert row["n_overrun"] == 1 and row["n_overrun_stall"] == 0 and row["n_ka_overrun"] == 2
+
+
 def test_block_file_without_the_new_slot_arrays_loads(tmp_path):
     from slotguard.analysis import load_block, summarize_block
     from slotguard.experiment import write_block
     b = _summary_block()
-    arrays = {k: v for k, v in b.arrays.items() if k not in ("s_start_ns", "s_done_lo_ns")}
+    arrays = {k: v for k, v in b.arrays.items()
+              if k not in ("s_start_ns", "s_done_lo_ns", "c_stall")}
     arrays["loop_hist"] = b.loop_hist
     meta = {k: v for k, v in b.meta.items() if k not in ("keepalive", "clock_start", "clock_end")}
     write_block(str(tmp_path / "old.npz"), arrays, meta)
@@ -443,3 +473,6 @@ def test_block_file_without_the_new_slot_arrays_loads(tmp_path):
     row = summarize_block(blk, {})
     assert row["keepalive"] == 0 and row["g_p50"] == "" and row["det_unc_p99"] == ""
     assert row["n_keepalive"] == 3                    # the chunk arrays carry the filler rows
+    assert blk.arrays["c_stall"].dtype == np.int8 and (blk.arrays["c_stall"] == 0).all()
+    assert blk.arrays["c_stall"].shape == blk.arrays["c_rung"].shape
+    assert row["n_overrun"] == 1 and row["n_overrun_stall"] == 0

@@ -45,6 +45,7 @@ class BlockLog:
     c_wcet_us: np.ndarray
     c_next_release_ns: np.ndarray
     c_planned_cross: np.ndarray
+    c_stall: np.ndarray           # 1 = the host did not observe the chunk for > stall_ns
     t0_ns: int
     n_stalls: int
     loop_hist: np.ndarray
@@ -73,6 +74,18 @@ def chunk_capacity_for(n_slots: int, duration_ns: int, min_w_ns: int) -> int:
     """
     cycle_ns = max(10_000, int(min_w_ns) // 4)
     return min(-(-int(duration_ns) // cycle_ns), 48_000_000) + 1024
+
+
+def _flag_late(s_stall, c_stall, ran_k, ai_i, k: int, jh: int) -> None:
+    """Rare path of the stall rule: the host lost more than `stall_ns` inside a completion
+    query. Flags the slots still outstanding, the slots not yet released whose nominal release
+    is at or before the time the host resumed (`jh`, -1 = none) and the outstanding chunks."""
+    for j in ran_k:
+        s_stall[j] = 1
+    for j in range(k, jh + 1):
+        s_stall[j] = 1
+    for i in ai_i:
+        c_stall[i] = 1
 
 
 def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
@@ -104,9 +117,10 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
     c_wcet = np.zeros(cap, np.int64)          # ns, -1 = not applicable
     c_next = np.zeros(cap, np.int64)
     c_pc = np.zeros(cap, np.int8)
+    c_st = np.zeros(cap, np.int8)
     for a in (s_sub0, s_sub1, s_done, s_span, s_aio, s_stall, s_drop):   # slot logs: always
         a.fill(0)
-    arrays = (c_idx, c_issue, c_ld, c_done, c_wcet, c_next, c_pc)
+    arrays = (c_idx, c_issue, c_ld, c_done, c_wcet, c_next, c_pc, c_st)
     if sum(a.nbytes for a in arrays) < PRETOUCH_LIMIT_BYTES:
         for a in arrays:
             a.fill(0)
@@ -146,6 +160,7 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
     head_seen = False             # start of the head slot of the RAN queue already logged
     nd = 0                        # loop-top time of the last poll that found the head not done
     lo_prev = 0                   # completion lower bound of the previous slot
+    late = 0                      # host time after a stall inside a completion query; 0 = none
     last = now_f()
 
     while True:
@@ -160,6 +175,8 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
                 jh = min(ns - 1, (now - t0) // period_ns)
                 for j in range(jl, jh + 1):
                     s_stall[j] = 1
+            for i in ai_i:
+                c_st[i] = 1
         hist[min(gap.bit_length(), 47)] += 1
         last = now
         # 1. RAN start and completions (one stream is FIFO: only the head can complete). Polled
@@ -175,6 +192,9 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
                 t = now_f()
                 h = ran_h.popleft()
                 j = ran_k.popleft()
+                if t - now > stall_ns:     # host time lost inside the poll: flag what it hid
+                    s_stall[j] = 1
+                    late = t
                 sd = ran_sd.popleft()
                 lo = nd if nd > sd else sd
                 if lo < lo_prev:
@@ -190,6 +210,12 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
                 on_slot(j, t - (sd if sd > ran_free else ran_free), sd - r_j, t - r_j,
                         ran_ao.popleft())
                 ran_free = t
+            if late:
+                n_stalls += 1
+                _flag_late(s_stall, c_st, ran_k, ai_i, k,
+                           min(ns - 1, (late - t0) // period_ns) if ns else -1)
+                last = late               # the next loop top must not count it again
+                late = 0
         # 2. release
         if k < n_slots and now >= r_next:
             if ns:
@@ -213,12 +239,24 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
             last = now_f()
             continue
         # 3. AI completions
+        # (`last` is the loop-top time, or the time the host resumed after a stall that step 1
+        # already counted, so that one stall is counted once)
         while ai_h and done(ai_h[0]):
             t = now_f()
             ai_h.popleft()
-            c_done[ai_i.popleft()] = t - t0
+            i = ai_i.popleft()
+            c_done[i] = t - t0
+            if t - last > stall_ns:
+                c_st[i] = 1
+                late = t
             n_cdone += 1
             on_chunk(ai_c.popleft(), t - ai_t.popleft(), ai_p.popleft())
+        if late:
+            n_stalls += 1
+            _flag_late(s_stall, c_st, ran_k, ai_i, k,
+                       min(ns - 1, (late - t0) // period_ns) if ns else -1)
+            last = late
+            late = 0
         # 4. AI admission
         if admit and 0 < k < n_slots and len(ai_h) < depth:   # AI starts with the first release
             if n_issued >= cap:
@@ -282,7 +320,7 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
         c_rung_idx=c_idx[:n].copy(), c_issue_ns=c_issue[:n].copy(),
         c_launch_done_ns=c_ld[:n].copy(),
         c_done_ns=c_done[:n].copy(), c_wcet_us=wcet_us, c_next_release_ns=c_next[:n].copy(),
-        c_planned_cross=c_pc[:n].copy(), t0_ns=t0, n_stalls=n_stalls,
+        c_planned_cross=c_pc[:n].copy(), c_stall=c_st[:n].copy(), t0_ns=t0, n_stalls=n_stalls,
         loop_hist=np.array(hist, dtype=np.int64), max_ran_outstanding=max_ran,
         max_ai_outstanding=max_ai, completed=completed, chunk_log_full=log_full,
         n_backoff=int(getattr(policy, "n_backoff", 0)))

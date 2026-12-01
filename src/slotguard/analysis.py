@@ -24,7 +24,7 @@ SUMMARY_COLUMNS: list[str] = [
     "n_overrun", "bound_us", "n_bound_viol", "n_bound_episodes", "tightness", "n_exceed_c",
     "n_exceed_j", "backoffs", "c_hat_us", "j_hat_us", "temp_start", "temp_end", "mem_peak_mb",
     "stalls", "valid", "g_p50", "g_first", "g_last", "det_unc_p99", "keepalive", "n_keepalive",
-    "n_ka_overrun", "clk_sm_start", "clk_sm_end",
+    "n_ka_overrun", "clk_sm_start", "clk_sm_end", "n_overrun_stall",
 ]
 
 SLOT_ARRAYS = {"s_level": np.int8, "s_release_ns": np.int64, "s_submit_start_ns": np.int64,
@@ -35,9 +35,12 @@ SLOT_ARRAYS = {"s_level": np.int8, "s_release_ns": np.int64, "s_submit_start_ns"
 OPTIONAL_SLOT_ARRAYS = ("s_start_ns", "s_done_lo_ns")
 CHUNK_ARRAYS = {"c_rung": np.int32, "c_issue_ns": np.int64, "c_launch_done_ns": np.int64,
                 "c_done_ns": np.int64, "c_wcet_us": np.float32, "c_next_release_ns": np.int64,
-                "c_planned_cross": np.int8}
+                "c_planned_cross": np.int8, "c_stall": np.int8}
+# chunk arrays added later: a block file written before them loads with 0 (no flag)
+OPTIONAL_CHUNK_ARRAYS = ("c_stall",)
 PLATFORM = "on a laptop GPU under WSL2"
-KEEPALIVE_NOTE = ", with a keep-alive filler load between slots"
+KEEPALIVE_NOTE = (", with a free-running keep-alive filler as background load (the GPU is never "
+                  "idle)")
 XG_SPREAD_US = 50.0     # default of analysis.xg_spread_us (see session_status)
 
 
@@ -128,6 +131,10 @@ def load_block(path) -> Block:
         for k in OPTIONAL_SLOT_ARRAYS:
             if k not in arrays:
                 arrays[k] = np.full(arrays["s_release_ns"].size, -1, np.int64)
+    if "c_rung" in arrays:
+        for k in OPTIONAL_CHUNK_ARRAYS:
+            if k not in arrays:
+                arrays[k] = np.zeros(arrays["c_rung"].size, CHUNK_ARRAYS[k])
     missing = [k for k in list(SLOT_ARRAYS) + list(CHUNK_ARRAYS) + ["meta_json", "loop_hist"]
                if k not in arrays]
     if missing:
@@ -373,8 +380,13 @@ def summarize_block(block: Block, ref: dict) -> dict:
     wc = a["c_wcet_us"].astype(np.float64)
     dur = (a["c_done_ns"] - a["c_issue_ns"]) / 1000.0
     fin = (a["c_done_ns"] >= 0) & np.isfinite(wc) & (a["c_planned_cross"] == 0)
-    over = fin & (dur > wc)
+    cst = a.get("c_stall")
+    cst = np.zeros(cr_all.size, bool) if cst is None else (np.asarray(cst) == 1)
+    # a chunk the host did not observe for more than stall_us has no valid duration sample
+    over_any = fin & (dur > wc)
+    over = over_any & ~cst
     row["n_overrun"] = int((over & tc).sum())
+    row["n_overrun_stall"] = int((over_any & cst & tc).sum())
     row["n_keepalive"] = int(filler.sum())
     row["n_ka_overrun"] = int((over & filler).sum())
     done = (a["c_done_ns"] >= 0) & tc
@@ -531,14 +543,17 @@ def session_status(s: SessionData) -> dict:
     alone = _rows(s, mode="alone", pattern=None)
     reasons = []
     k, e0, n0 = _pool(alone, "D")
+    _, e0_ns, _ = _pool(alone, "D", nostall=True)
     p0 = k / n0 if n0 else None
     if not alone or not n0:
         reasons.append("no alone blocks")
     else:
         if p0 > 1e-3:
             reasons.append(f"alone miss rate {p0:.2e} > 1e-3")
-        if e0 / len(alone) > 1:
-            reasons.append(f"{e0} miss episodes in {len(alone)} alone blocks (> 1 per block)")
+        # episodes explained by a host stall are excluded, as in C-i (compare_floor, nostall)
+        if e0_ns / len(alone) > 1:
+            reasons.append(f"{e0_ns} miss episodes not explained by a host stall in "
+                           f"{len(alone)} alone blocks (> 1 per block)")
     # X - G (CPU-side minus GPU-side span of a slot launched onto an empty stream) is the
     # platform's launch-to-start latency. Its level and its spread within a block are inside
     # every measured service time, hence inside the calibrated quantile C_hat, and are only
@@ -577,7 +592,7 @@ def session_status(s: SessionData) -> dict:
         reasons.append(f"invalid blocks: {', '.join(sorted(set(bad)))}")
     return {"run_id": s.run_id, "tenant": s.tenant, "status": "INCONCLUSIVE" if reasons else "OK",
             "keepalive": keepalive_on(s.calib), "reasons": reasons, "p0": p0, "e0": e0,
-            "n0": n0, "eps_c": eps_c, "xg_p99": xg_p99,
+            "e0_nostall": e0_ns, "n0": n0, "eps_c": eps_c, "xg_p99": xg_p99,
             "xg_p50": xg_p50, "xg_spread": xg_spread, "xg_drift": xg_drift,
             "xg_drift99": xg_drift99, "xg_limit": lim}
 

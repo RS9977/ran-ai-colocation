@@ -127,7 +127,9 @@ def summarize(samples: list) -> dict:
 
 def fmt_summary(s: dict | None) -> str:
     if not s or s.get("sm_mhz_p50") is None:
-        return "clock not readable"
+        n = int((s or {}).get("n") or 0)
+        return (f"clock not readable (0 of {n} samples; the sampler does not answer while the GPU "
+                f"is saturated)")
     out = f"SM {s['sm_mhz_p50']:.0f} MHz"
     if s.get("pstates"):
         out += " " + "/".join(s["pstates"])

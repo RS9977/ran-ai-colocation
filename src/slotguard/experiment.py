@@ -24,6 +24,8 @@ from .dispatcher import chunk_capacity_for, levels_for, run_block
 from .errors import BadInput
 from .policy import FreeRun, KeepAlive, NoAI
 
+KA_ON = "ON (free-running filler)"
+
 
 # ----------------------------------------------------------------------------- environment probes
 
@@ -242,8 +244,10 @@ class Session:
     def set_timing(self, timing: dict) -> None:
         self.timing = dict(timing)
 
-    def with_keepalive(self, policy, w_us: float, l_us: float, gated: bool = True):
-        """`policy` wrapped by the keep-alive filler (unchanged when keep-alive is off)."""
+    def with_keepalive(self, policy, w_us: float, l_us: float, gated: bool = False):
+        """`policy` wrapped by the keep-alive filler (unchanged when keep-alive is off). The
+        experiments use the free-running filler (`gated=False`): it is issued whenever no slot
+        and no AI chunk is outstanding; `w_us` only feeds the static reservation's turn test."""
         if not self.keepalive:
             return policy
         sg = self.cfg.modes.slotguard
@@ -576,7 +580,7 @@ def _log_arrays(log, rungs) -> dict:
             "c_issue_ns": log.c_issue_ns, "c_launch_done_ns": log.c_launch_done_ns,
             "c_done_ns": log.c_done_ns, "c_wcet_us": log.c_wcet_us.astype(np.float32),
             "c_next_release_ns": log.c_next_release_ns, "c_planned_cross": log.c_planned_cross,
-            "loop_hist": log.loop_hist}
+            "c_stall": log.c_stall, "loop_hist": log.loop_hist}
 
 
 def write_block(path: str, arrays: dict, meta: dict) -> None:
@@ -619,7 +623,9 @@ def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, b
             session.env.between_blocks()
         meta.update(session.env.before_block())
         policy = _policy_for(cond, cfg, calib, len(rungs))
-        if ka:
+        # naive_xproc is not wrapped: its child process keeps the GPU busy, and an in-process
+        # filler would add a second interference source to the cross-process condition
+        if ka and cond.mode != "naive_xproc":
             if not session.keepalive:
                 raise BadInput("the calibration used keep-alive but this session has no filler")
             policy = session.with_keepalive(policy, ka["w_hat_us"], ka["l_hat_us"])
@@ -629,7 +635,8 @@ def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, b
             backend = session.backend_for(cond.use_prio)
         if cond.mode == "naive_xproc":
             child = start_xproc(cfg, xproc_cfg_path, "cpu" if session.kind == "cpu" else "cuda")
-        min_w = min((calib.get("w_hat_us") or [1.0]) + ([ka["w_hat_us"]] if ka else []))
+        # capacity: the free-running filler runs back to back, so its typical duration counts
+        min_w = min((calib.get("w_hat_us") or [1.0]) + ([ka["w_p50_us"]] if ka else []))
         cap = chunk_capacity_for(n_slots, n_slots * period_ns, int(min_w * 1000))
         levels = levels_for(cond.pattern, n_slots)
         with session.region():
@@ -774,8 +781,16 @@ def load_calib(path: str) -> dict:
     return calib
 
 
+def check_keepalive_mode(calib) -> None:
+    """A keep-alive calibration must be one of the free-running filler."""
+    ka = calib.get("keepalive") or {}
+    if ka.get("enabled") and ka.get("mode") != "free":
+        raise BadInput("calibrated with the gated keep-alive of an earlier version: recalibrate")
+
+
 def check_keepalive(session, calib) -> None:
     """A run uses the keep-alive setting of its calibration."""
+    check_keepalive_mode(calib)
     on = bool((calib.get("keepalive") or {}).get("enabled"))
     if on != bool(session.keepalive):
         raise BadInput(f"keep-alive is {'ON' if on else 'OFF'} in the calibration but "
@@ -827,7 +842,7 @@ def run_session(session, *, out_root, demo=False, modes=None, reps=None, no_soak
             "started": started, "finished": None, "argv": argv or sys.argv,
             "streams": session.streams_info, "interrupted": False}
     _write_json(os.path.join(run_dir, "meta.json"), meta)
-    print(f"keep-alive: {'ON' if (calib.get('keepalive') or {}).get('enabled') else 'OFF'}"
+    print(f"keep-alive: {KA_ON if (calib.get('keepalive') or {}).get('enabled') else 'OFF'}"
           + (" (from the calibration file)" if calib_path else ""))
     print(f"run {run_id}: {len(plan)} blocks, about "
           f"{estimate_wall_time(plan, cfg) / 60:.1f} min" + (" of virtual time" if
@@ -859,6 +874,8 @@ def _block_line(pb, meta, path) -> str:
         r = summarize_block(load_block(path), {})
         s = (f"slots={r['n_slots']} miss={r['n_miss']} drop={r['n_drop']} "
              f"p99.9={r['resp_p999'] if r['resp_p999'] != '' else '-'} chunks={r['n_chunks']}")
+        if (meta.get("keepalive") or {}).get("enabled"):
+            s += f" fillers={r['n_keepalive']}"
     except Exception as e:  # never fail the session on a report line
         s = f"(summary unavailable: {e})"
     v = "valid" if meta.get("valid") else f"INVALID ({meta.get('invalid_reason')})"

@@ -446,10 +446,10 @@ P10_WARM_S = 1.0          # block A: discarded warm-up ...
 P10_MEAS_S = 6.0          # ... and measured part (all timing numbers come from A)
 P10_B_S = 3.0             # block B, sampler running (clock numbers come from B)
 P10_HOT_S = 2.0           # hot reference: back-to-back replays
-P10_FILLER_WARM_S = 0.5   # filler bounds: free-running, discarded ...
+P10_FILLER_WARM_S = 0.5   # filler durations: free-running, discarded ...
 P10_FILLER_S = 1.0        # ... and measured
 P10_SAMPLE_INTERVAL_S = 0.25
-P10_MODES = ("off", "gated", "free")
+P10_MODES = ("off", "free")
 SLOW_LIMIT = 1.25
 
 
@@ -546,33 +546,22 @@ def clock_verdict(rows: list, g_hot_us, clock_hot) -> tuple[str, str, str]:
         return ("PASS", text + f"\nno GPU-side slow-down at any period (all factors below "
                 f"{SLOW_LIMIT}): keep-alive is not needed", "not_needed")
 
-    def restores(mode, key, T):
-        r = by.get((T, mode))
-        return r is not None and r.get(key) is not None and r[key] / g_hot_us <= SLOW_LIMIT
-    g_ok = [T for T in Ts if restores("gated", "g_p50", T)]
-    f_ok = [T for T in Ts if restores("free", "g_p10", T)]
+    def restores(T):
+        r = by.get((T, "free"))
+        return r is not None and r.get("g_p10") is not None and r["g_p10"] / g_hot_us <= SLOW_LIMIT
+    f_ok = [T for T in Ts if restores(T)]
 
     def names(ts):
         return ", ".join(f"{T:.0f}" for T in ts) + " us" if ts else "no period"
-    text += (f"; GPU-side slow-down at T = {names(slowed)}; keep-alive gated restores the span "
-             f"(G p50 within {SLOW_LIMIT} x hot) at T = {names(g_ok)}, free (G p10) at "
-             f"T = {names(f_ok)}")
-    long_ = [T for T in Ts if T >= 1000]
-    if all(T in g_ok for T in slowed):
-        return ("WARN", text + f"\nthe gated keep-alive restores the GPU span at every period "
-                f"with a slow-down ({names(slowed)}): calibrate with --keepalive",
-                "keepalive_gated")
-    if long_ and all(T in g_ok for T in long_):
-        return ("WARN", text + f"\nthe gated keep-alive restores the GPU span at "
-                f"{names(long_)} but not at {names([T for T in slowed if T not in g_ok])}: "
-                f"calibrate with --keepalive (the calibration relaxes the timing if needed)",
-                "keepalive_gated")
+    text += (f"; GPU-side slow-down at T = {names(slowed)}; the free-running keep-alive restores "
+             f"the span (G p10 within {SLOW_LIMIT} x hot) at T = {names(f_ok)}")
     if all(T in f_ok for T in slowed):
-        return ("WARN", text + "\nonly the free-running filler, which ignores the release, "
-                "restores the GPU span; the gated one does not, so keep-alive cannot be used "
-                "under the guarantee", "keepalive_free_only")
-    return ("WARN", text + "\nneither the gated nor the free-running filler restores the GPU "
-            "span: the slow-down is not a clock that follows the load", "keepalive_ineffective")
+        return ("WARN", text + f"\nthe free-running keep-alive restores the GPU span at every "
+                f"period with a slow-down ({names(slowed)}): calibrate and run with --keepalive",
+                "keepalive")
+    return ("WARN", text + f"\nthe free-running keep-alive does not restore the GPU span at "
+            f"{names([T for T in slowed if T not in f_ok])}: the slow-down is not a clock that "
+            f"follows the load", "keepalive_ineffective")
 
 
 def _row_line(r: dict) -> str:
@@ -590,14 +579,14 @@ def _row_line(r: dict) -> str:
 
 def p10_clock(cfg, slots: dict, *, hot_span=None, sampler=None, sleep=time.sleep) -> CheckResult:
     """Service time versus GPU span of the smallest preset at every period of the timing ladder,
-    keep-alive off / gated / free, with the GPU clock sampled during a second block. Decides
+    keep-alive off / free-running, with the GPU clock sampled during a second block. Decides
     whether the slot slows down on the GPU side when the GPU idles between slots, whether the
     numbers are a detection artefact instead, and whether the opt-in keep-alive restores the
     span. The three hooks let the CPU test run it on the simulator."""
     from . import clockstate
     from .analysis import split_stats
     from .backend_torch import TorchBackend, make_streams
-    from .calibrate import bound_of
+    from .analysis import percentile_censored
     from .clock import PerfClock
     from .dispatcher import chunk_capacity_for, run_block
     from .experiment import timed_region
@@ -625,25 +614,28 @@ def p10_clock(cfg, slots: dict, *, hot_span=None, sampler=None, sleep=time.sleep
     stop = sampler(P10_HOT_S)
     g_hot = float(hot_span(ran))
     clock_hot = clockstate.summarize(stop())
-    # 2. filler bounds (free-running, warm prefix discarded)
+    # 2. filler durations (free-running, warm prefix discarded; reported, no admission bound)
     T0 = ns(ladder[0]["period_us"])
     n_f = int(math.ceil((P10_FILLER_WARM_S + P10_FILLER_S) * 1e9 / T0))
     with timed_region(cfg):
         lf = run_block(be, clock, FreeRun(idx, 1), n_slots=n_f, period_ns=T0, ran_enabled=False,
                        chunk_capacity=chunk_capacity_for(n_f, n_f * T0, 0), start_delay_ns=0)
-    keep = (lf.c_done_ns >= 0) & (lf.c_issue_ns >= P10_FILLER_WARM_S * 1e9)
-    w_ka = 2.0 * bound_of((lf.c_done_ns[keep] - lf.c_issue_ns[keep]) / 1000.0, c.quantile,
-                          c.k_out)[0]
-    l_ka = 2.0 * bound_of((lf.c_launch_done_ns[keep] - lf.c_issue_ns[keep]) / 1000.0, c.quantile,
-                          c.k_out)[0]
+    keep = ((lf.c_done_ns >= 0) & (lf.c_issue_ns >= P10_FILLER_WARM_S * 1e9)
+            & (lf.c_stall == 0))
+    wf = (lf.c_done_ns[keep] - lf.c_issue_ns[keep]) / 1000.0
+    lf_us = (lf.c_launch_done_ns[keep] - lf.c_issue_ns[keep]) / 1000.0
+    w_p50, w_p999 = percentile_censored(wf, 50), percentile_censored(wf, 99.9)
+    l_p999 = percentile_censored(lf_us, 99.9)
 
     def policy(mode):
         if mode == "off":
             return NoAI()
-        return KeepAlive(NoAI(), idx, w_ns=ns(w_ka), l_ns=ns(l_ka), guard_ns=ns(sg.guard_us),
+        # free-running: w / l are not an admission test (NoAI has no reservation turn)
+        return KeepAlive(NoAI(), idx, w_ns=0 if math.isnan(w_p999) else ns(w_p999),
+                         l_ns=0 if math.isnan(l_p999) else ns(l_p999), guard_ns=ns(sg.guard_us),
                          cpu_guard_ns=ns(sg.cpu_guard_us),
                          min_interval_ns=ns(cfg.platform.keepalive.min_interval_us),
-                         gated=mode == "gated")
+                         gated=False)
 
     def block(mode, pn, n_slots, warm):
         # capacity for a 10 us chunk cycle: the free filler runs back to back, whatever W is
@@ -683,16 +675,17 @@ def p10_clock(cfg, slots: dict, *, hot_span=None, sampler=None, sleep=time.sleep
     line = f"decision: {decision}: {reason}"
     head = (f"preset {preset}, RAN alone at T = "
             + "/".join(f"{tm['period_us']:.0f}" for tm in ladder)
-            + f" us, keep-alive off/gated/free; hot reference (back-to-back) GPU span p50 "
-            f"{g_hot:.1f} us, clock {clockstate.fmt_summary(clock_hot)}; filler bounds W/L "
-            f"{w_ka:.1f}/{l_ka:.1f} us")
+            + f" us, keep-alive off/free; hot reference (back-to-back) GPU span p50 "
+            f"{g_hot:.1f} us, clock {clockstate.fmt_summary(clock_hot)}; filler W p50/p99.9 "
+            f"{_f(w_p50)}/{_f(w_p999)} us")
     summ = "\n".join([head] + [_row_line(r) for r in rows] + ["    " + findings])
-    act = {"not_needed": "", "keepalive_gated": "calibrate with --keepalive (see decision)",
+    act = {"not_needed": "", "keepalive": "calibrate and run with --keepalive (see decision)",
            "detection_artefact": "STOP: paste everything"}.get(decision,
                                                                "run both short calibrations, "
                                                                "paste everything, stop")
     data = {"preset": preset, "rows": rows, "g_hot": g_hot, "clock_hot": clock_hot,
-            "w_ka_us": w_ka, "l_ka_us": l_ka, "decision": decision, "decision_line": line}
+            "w_ka_p50_us": w_p50, "w_ka_p999_us": w_p999, "decision": decision,
+            "decision_line": line}
     return CheckResult(status, summ, act, data)
 
 

@@ -3,6 +3,7 @@ import inspect
 import os
 import re
 
+import pytest
 import torch
 
 NAMES = ["is_available", "get_device_name", "get_device_properties", "mem_get_info",
@@ -11,6 +12,8 @@ NAMES = ["is_available", "get_device_name", "get_device_properties", "mem_get_in
          "Event", "CUDAGraph", "graph", "ExternalStream", "OutOfMemoryError", "init",
          "is_initialized", "memory_allocated", "memory_reserved", "stream"]
 ALLOWED = set(NAMES)
+PY_STREAM = ("query", "synchronize", "wait_stream")   # defined in Python (torch/cuda/streams.py)
+C_STREAM = ("cuda_stream", "priority")                # properties of torch._C._CudaStreamBase
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src",
                    "slotguard")
 
@@ -18,11 +21,20 @@ SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 def test_names_exist():
     for n in NAMES:
         assert hasattr(torch.cuda, n), n
-    for n in ("query", "synchronize", "cuda_stream", "priority", "wait_stream"):
+    for n in PY_STREAM:
         assert hasattr(torch.cuda.Stream, n), n
     for n in ("record", "query", "elapsed_time"):
         assert hasattr(torch.cuda.Event, n), n
     assert hasattr(torch.cuda.CUDAGraph, "replay")
+
+
+def test_stream_c_level_names():
+    assert issubclass(torch.cuda.Stream, torch._C._CudaStreamBase)
+    if not torch.backends.cuda.is_built():
+        pytest.skip("CPU-only build of torch: the C base of torch.cuda.Stream is a placeholder; "
+                    "checked on CUDA builds")
+    for n in C_STREAM:
+        assert hasattr(torch.cuda.Stream, n), n
 
 
 def test_stream_accepts_priority():

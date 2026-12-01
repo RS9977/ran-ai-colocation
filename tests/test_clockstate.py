@@ -72,7 +72,10 @@ def test_summarize():
                  "pstates": ["P0", "P2"], "power_w_p50": 25.0, "temp_c_max": 66.0}
     e = cs.summarize([])
     assert e["n"] == 0 and e["sm_mhz_p50"] is None and e["pstates"] == []
-    assert cs.fmt_summary(e) == "clock not readable"
+    assert cs.fmt_summary(e) == ("clock not readable (0 of 0 samples; the sampler does not "
+                                 "answer while the GPU is saturated)")
+    none = cs.summarize([{"sm_mhz": None, "pstate": None, "power_w": None, "temp_c": None}] * 3)
+    assert cs.fmt_summary(none).startswith("clock not readable (0 of 3 samples;")
     assert cs.fmt_summary(s) == "SM 1200 MHz P0/P2, 25.0 W, 66 C"
 
 
