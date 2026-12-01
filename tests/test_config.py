@@ -56,6 +56,15 @@ def _bad(tmp_path, patch, key):
     (lambda d: d["modes"]["slotguard"].update(beta_us=[0, "min"]), "beta_us"),
     (lambda d: d["modes"]["greenctx"].update(enabled=True), "modes.greenctx.enabled"),
     (lambda d: d["modes"]["chunk"]["rungs"].update(matmul=["huge"]), "modes.chunk.rungs.matmul"),
+    (lambda d: d["calib"].update(rung_min_s=-1), "calib.rung_min_s"),
+    (lambda d: d["calib"].update(rung_warm_s=-0.5), "calib.rung_warm_s"),
+    (lambda d: d["platform"]["keepalive"].update(enabled="yes"), "platform.keepalive.enabled"),
+    (lambda d: d["platform"]["keepalive"].update(size=32), "platform.keepalive.size"),
+    (lambda d: d["platform"]["keepalive"].update(size=4096), "platform.keepalive.size"),
+    (lambda d: d["platform"]["keepalive"].update(size=512.0), "platform.keepalive.size"),
+    (lambda d: d["platform"]["keepalive"].update(min_interval_us=-1),
+     "platform.keepalive.min_interval_us"),
+    (lambda d: d["platform"]["keepalive"].update(gated=False), "platform.keepalive.gated"),
 ])
 def test_validation_rejects(tmp_path, patch, key):
     _bad(tmp_path, patch, key)
@@ -95,3 +104,16 @@ def test_new_keys_defaults_and_presets(tmp_path):
     c = load_config(str(p))
     assert c.ran.preset == "XXS" and c.calib.preset_load == 0.8
     assert math.isinf(c.analysis.xg_spread_us)
+
+
+def test_keepalive_and_rung_keys_defaults(tmp_path):
+    c = load_config(None)
+    ka = c.platform.keepalive
+    assert (ka.enabled, ka.size, ka.min_interval_us) == (False, 512, 0)
+    assert c.calib.rung_min_s == 1.0 and c.calib.rung_warm_s == 0.5
+    text = default_yaml_text()
+    assert "keepalive:              # OPT-IN." in text and "rung_warm_s: 0.5" in text
+    p = tmp_path / "c.yaml"
+    p.write_text("platform: {keepalive: {enabled: true, size: 256, min_interval_us: 50}}\n")
+    ka = load_config(str(p)).platform.keepalive
+    assert (ka.enabled, ka.size, ka.min_interval_us) == (True, 256, 50)

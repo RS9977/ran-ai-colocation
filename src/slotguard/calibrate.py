@@ -12,11 +12,12 @@ import time
 
 import numpy as np
 
-from .analysis import percentile_censored, service_us
+from .analysis import percentile_censored, service_us, split_stats
+from .clockstate import fmt as fmt_clock
 from .config import RAN_PRESETS
-from .dispatcher import levels_for, run_block
-from .errors import CalibrationInfeasible
-from .policy import FreeRun, Gated, NoAI
+from .dispatcher import chunk_capacity_for, levels_for, run_block
+from .errors import BlockingCheckFailed, CalibrationInfeasible
+from .policy import FreeRun, Gated, KeepAlive, NoAI
 
 NOTE = "measurement-based bounds, not proven worst cases"
 RELAXED = {"period_us": 1000.0, "deadline_us": 3000.0, "tight_deadline_us": 1000.0}
@@ -84,14 +85,59 @@ def _warmup_slots(session) -> int:
     return int(round(session.cfg.timing.warmup_s * 1e6 / session.timing["period_us"]))
 
 
-def measure_alone(session, n_slots, levels=None) -> dict:
+def _checked(log):
+    """Every calibration block must keep a complete chunk log."""
+    if log.chunk_log_full:
+        raise BlockingCheckFailed("chunk log full during calibration")
+    return log
+
+
+def _ka_policy(session, inner, ka: dict | None):
+    """`inner` wrapped by the gated keep-alive when the calibration measures with it."""
+    if not ka:
+        return inner
+    sg = session.cfg.modes.slotguard
+    return KeepAlive(inner, session.keepalive["idx"], w_ns=_ns(ka["w_us"]), l_ns=_ns(ka["l_us"]),
+                     guard_ns=_ns(sg.guard_us), cpu_guard_ns=_ns(sg.cpu_guard_us),
+                     min_interval_ns=_ns(session.keepalive["min_interval_us"]))
+
+
+def _clock_state(session):
+    fn = getattr(session.env, "clock_state", None)
+    return fn() if fn is not None else None
+
+
+def filler_samples(log, idx: int, from_ns: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """Durations and launch-call times (us) of the finished keep-alive filler chunks issued at or
+    after `from_ns` (relative to t0; the end of the warm-up)."""
+    sel = (log.c_rung_idx == idx) & (log.c_done_ns >= 0) & (log.c_issue_ns >= from_ns)
+    return ((log.c_done_ns[sel] - log.c_issue_ns[sel]) / 1000.0,
+            (log.c_launch_done_ns[sel] - log.c_issue_ns[sel]) / 1000.0)
+
+
+def measure_alone(session, n_slots, levels=None, ka: dict | None = None) -> dict:
+    """Stage 1 for the current preset. `ka` (keep-alive on): `{"w_us", "l_us"}`, the filler is
+    issued between slots under the gated rule with these bounds, so `C_1` contains any blocking
+    of a slot by a late filler (the service time starts at the launch of the slot)."""
     c = session.cfg.calib
     warm = _warmup_slots(session)
     kw = _block_kwargs(session, int(n_slots), warm)
     lv = levels if levels is not None else levels_for("U", kw["n_slots"])
+    if ka:
+        kw["chunk_capacity"] = chunk_capacity_for(kw["n_slots"], kw["n_slots"] * kw["period_ns"],
+                                                  _ns(ka["w_us"]) // 2)
+    clock_before = _clock_state(session)
     with session.region():
-        log = run_block(session.backend_for(False), session.clock, NoAI(), levels=lv, **kw)
-    return alone_stats(log, c.k_out, c.quantile, c.rho)
+        log = _checked(run_block(session.backend_for(False), session.clock,
+                                 _ka_policy(session, NoAI(), ka), levels=lv, **kw))
+    clock_after = _clock_state(session)
+    m = alone_stats(log, c.k_out, c.quantile, c.rho)
+    m.update(clock_before=clock_before, clock_after=clock_after)
+    if ka:
+        w, lt = filler_samples(log, session.keepalive["idx"], warm * kw["period_ns"])
+        m["ka_w_us"], m["ka_l_us"] = w, lt
+        m["ka_per_slot"] = float(w.size) / m["n"] if m["n"] else 0.0
+    return m
 
 
 def alone_stats(log, k_out: float, quantile: float = 99.9, rho: float = 0.25) -> dict:
@@ -113,7 +159,10 @@ def alone_stats(log, k_out: float, quantile: float = 99.9, rho: float = 0.25) ->
     c1, eps_c, _ = bound_of(xs, quantile, k_out)
     j1, eps_j, _ = bound_of(J[use], quantile, k_out)
     n = int(use.sum())
-    n_drop = int(((log.s_warmup == 0) & (log.s_dropped == 1)).sum())
+    dropped = (log.s_warmup == 0) & (log.s_dropped == 1)
+    n_drop = int(dropped.sum())
+    rel = log.s_release_ns
+    period_ns = int(rel[1] - rel[0]) if rel.size > 1 else 0
     c_marg = (1.0 + rho) * c1
     return {"c1_us": c1, "j1_us": j1, "p50_us": percentile_censored(xs, 50),
             "p99_us": percentile_censored(xs, 99), "p999_us": percentile_censored(xs, 99.9),
@@ -124,33 +173,56 @@ def alone_stats(log, k_out: float, quantile: float = 99.9, rho: float = 0.25) ->
             "eps_c_margin": float((xs > c_marg).sum()) / n if n else 0.0,
             "n_queued": int((X[use] > xs + 1e-6).sum()),
             "n_stall_excluded": int((ms & st).sum()),
-            "n": n, "n_dropped": n_drop, "completed": log.completed}
+            "n": n, "n_dropped": n_drop, "n_dropped_stall": int((dropped & st).sum()),
+            "split": split_stats(log, use, period_ns), "completed": log.completed}
 
 
-def measure_rung(session, rung_idx, reps) -> dict:
-    k_out, qt = session.cfg.calib.k_out, session.cfg.calib.quantile
+def measure_rung(session, rung_idx, reps, *, min_s=None, warm_s=None) -> dict:
+    """Stage 1 for one rung (DESIGN 4.6): free-running chunks, one at a time. A warm prefix of
+    `warm_s` seconds is run and discarded (no gap before the measured part), and the measured
+    part lasts at least `min_s` seconds, so that short chunks are not measured on a GPU that has
+    not left its idle clock. Defaults: `calib.rung_warm_s`, `calib.rung_min_s` on a GPU session;
+    0, 0 on a simulated one (virtual time has no clock state)."""
+    c = session.cfg.calib
+    k_out, qt = c.k_out, c.quantile
+    if min_s is None:
+        min_s = 0.0 if session.simulated else float(c.rung_min_s)
+    if warm_s is None:
+        warm_s = 0.0 if session.simulated else float(c.rung_warm_s)
     T = session.timing["period_us"]
     backend = session.backend_for(False)
     with session.region():
-        pilot = run_block(backend, session.clock, FreeRun(rung_idx, 1), n_slots=100000,
-                          period_ns=_ns(T), ran_enabled=False, max_chunks=3, start_delay_ns=0)
+        pilot = _checked(run_block(backend, session.clock, FreeRun(rung_idx, 1), n_slots=100000,
+                                   period_ns=_ns(T), ran_enabled=False, max_chunks=3,
+                                   start_delay_ns=0))
     est_us = max(1.0, float(np.max(pilot.c_done_ns - pilot.c_issue_ns)) / 1000.0)
-    n = int(min(reps, max(20, 2e6 / est_us)))
-    n_slots = int(math.ceil(4 * n * est_us / T)) + 200
+    n_old = int(min(reps, max(20, 2e6 / est_us)))
+    n = int(min(200000, max(n_old, math.ceil(min_s * 1e6 / est_us))))
+    n_warm = int(math.ceil(warm_s * 1e6 / est_us))
+    total = n_warm + n
+    n_slots = int(math.ceil(4 * total * est_us / T)) + 200
     with session.region():
-        log = run_block(backend, session.clock, FreeRun(rung_idx, 1), n_slots=n_slots,
-                        period_ns=_ns(T), ran_enabled=False, max_chunks=n,
-                        chunk_capacity=n + 16, start_delay_ns=0)
-    ok = log.c_done_ns >= 0
+        log = _checked(run_block(backend, session.clock, FreeRun(rung_idx, 1), n_slots=n_slots,
+                                 period_ns=_ns(T), ran_enabled=False, max_chunks=total,
+                                 chunk_capacity=total + 16, start_delay_ns=0))
+    keep = np.arange(log.c_issue_ns.size) >= n_warm
+    ok = (log.c_done_ns >= 0) & keep
     w = (log.c_done_ns[ok] - log.c_issue_ns[ok]) / 1000.0
-    lt = (log.c_launch_done_ns - log.c_issue_ns) / 1000.0
+    lt = ((log.c_launch_done_ns - log.c_issue_ns) / 1000.0)[keep]
     w1, eps, _ = bound_of(w, qt, k_out)
     l1, _, _ = bound_of(lt, qt, k_out)
-    return {"w1_us": w1, "l1_us": l1, "eps_w": eps, "n": int(w.size)}
+    return {"w1_us": w1, "l1_us": l1, "eps_w": eps, "n": int(w.size), "n_warm": n_warm,
+            "w_p50_us": percentile_censored(w, 50)}
 
 
-def rehearse(session, c1_us, w1_us, l1_us, seconds, *, j1_us) -> dict:
-    """Stage 2: gated policy at beta = 0, round-robin over the fitting rungs, bounds 2x stage 1."""
+def measure_filler(session, reps, *, min_s=None, warm_s=None) -> dict:
+    """Keep-alive stage 0: the `measure_rung` rule applied to the filler."""
+    return measure_rung(session, session.keepalive["idx"], reps, min_s=min_s, warm_s=warm_s)
+
+
+def rehearse(session, c1_us, w1_us, l1_us, seconds, *, j1_us, ka: dict | None = None) -> dict:
+    """Stage 2: gated policy at beta = 0, round-robin over the fitting rungs, bounds 2x stage 1.
+    With keep-alive (`ka`, as in `measure_alone`) the gated policy is wrapped by it."""
     cfg = session.cfg
     k_out, qt = cfg.calib.k_out, cfg.calib.quantile
     t = session.timing
@@ -163,11 +235,12 @@ def rehearse(session, c1_us, w1_us, l1_us, seconds, *, j1_us) -> dict:
     warm = _warmup_slots(session)
     kw = _block_kwargs(session, n_slots, warm)
     dur_ns = kw["n_slots"] * kw["period_ns"]
-    from .dispatcher import chunk_capacity_for
-    cap = chunk_capacity_for(kw["n_slots"], dur_ns, _ns(min(w1_us)))
+    min_w = min(list(w1_us) + ([ka["w_us"] / 2] if ka else []))
+    cap = chunk_capacity_for(kw["n_slots"], dur_ns, _ns(min_w))
     with session.region():
-        log = run_block(session.backend_for(True), session.clock, pol,
-                        levels=levels_for("U", kw["n_slots"]), chunk_capacity=cap, **kw)
+        log = _checked(run_block(session.backend_for(True), session.clock,
+                                 _ka_policy(session, pol, ka),
+                                 levels=levels_for("U", kw["n_slots"]), chunk_capacity=cap, **kw))
     ms = (log.s_warmup == 0) & (log.s_dropped == 0)
     st = log.s_cpu_stall == 1
     use = ms & ~st
@@ -186,9 +259,15 @@ def rehearse(session, c1_us, w1_us, l1_us, seconds, *, j1_us) -> dict:
             w_rh[c] = bound_of((log.c_done_ns[sel] - log.c_issue_ns[sel]) / 1000.0, qt, k_out)[0]
             l_rh[c] = bound_of((log.c_launch_done_ns[sel] - log.c_issue_ns[sel]) / 1000.0,
                                qt, k_out)[0]
-    return {"c_rh_us": c_rh, "j_rh_us": j_rh, "eps_c": eps_c, "eps_j": eps_j, "w_rh_us": w_rh,
-            "l_rh_us": l_rh, "rehearsed": rehearsed, "n_stall_excluded": int((ms & st).sum()),
-            "n_chunks": int(log.c_issue_ns.size), "misses": int((~fin[ms]).sum())}
+    out = {"c_rh_us": c_rh, "j_rh_us": j_rh, "eps_c": eps_c, "eps_j": eps_j, "w_rh_us": w_rh,
+           "l_rh_us": l_rh, "rehearsed": rehearsed, "n_stall_excluded": int((ms & st).sum()),
+           "n_chunks": int((log.c_rung_idx < nr).sum()), "misses": int((~fin[ms]).sum())}
+    if ka:
+        w, lt = filler_samples(log, session.keepalive["idx"], warm * kw["period_ns"])
+        out["ka_w_rh_us"] = bound_of(w, qt, k_out)[0] if w.size else None
+        out["ka_l_rh_us"] = bound_of(lt, qt, k_out)[0] if lt.size else None
+        out["n_keepalive"] = int(w.size)
+    return out
 
 
 def assess(m: dict, period_us: float, deadline_us: float, load: float = 0.5,
@@ -243,7 +322,27 @@ def scan_presets(presets, measure, period_us: float, deadline_us: float, load: f
     return select_preset(measured, period_us, deadline_us, load, rho), measured
 
 
-def assemble(cfg, timing, alone, rungs, rehearsal) -> dict:
+def keepalive_entry(cfg, filler: dict | None, stage1: dict | None, rehearsal: dict) -> dict:
+    """Pure: the calib.json `keepalive` entry. `filler` = stage 0 (`measure_rung` result on the
+    filler), `stage1` = the selected preset's RAN-alone stats; None = keep-alive off."""
+    if not filler:
+        return {"enabled": False}
+    k = cfg.calib
+    g = 1.0 + k.rho
+
+    def b(x):
+        x = np.asarray(x if x is not None else [], dtype=np.float64)
+        return bound_of(x, k.quantile, k.k_out)[0] if x.size else 0.0
+    ws = [filler["w1_us"], b(stage1.get("ka_w_us")), rehearsal.get("ka_w_rh_us") or 0.0]
+    ls = [filler["l1_us"], b(stage1.get("ka_l_us")), rehearsal.get("ka_l_rh_us") or 0.0]
+    ka = cfg.platform.keepalive
+    return {"enabled": True, "size": int(ka.size), "min_interval_us": float(ka.min_interval_us),
+            "w1_us": filler["w1_us"], "l1_us": filler["l1_us"], "w_hat_us": g * max(ws),
+            "l_hat_us": g * max(ls), "per_slot": float(stage1.get("ka_per_slot") or 0.0),
+            "eps_w": filler["eps_w"]}
+
+
+def assemble(cfg, timing, alone, rungs, rehearsal, keepalive: dict | None = None) -> dict:
     """Pure: build the calib.json dictionary from the measurements."""
     rho = cfg.calib.rho
     g = 1.0 + rho
@@ -282,6 +381,7 @@ def assemble(cfg, timing, alone, rungs, rehearsal) -> dict:
         "load_ok": alone.get("load_ok"),
         "n_stall_excluded": alone["n_stall_excluded"] + rehearsal["n_stall_excluded"],
         "rungs": list(rungs["rungs"]), "w1_us": list(rungs["w1_us"]), "l1_us": list(rungs["l1_us"]),
+        "w_p50_us": list(rungs.get("w_p50_us") or []),
         "w_hat_us": w_hat, "l_hat_us": l_hat, "rehearsed": list(rehearsal["rehearsed"]),
         "eps_w": list(rungs["eps_w"]), "beta_max_us": max(0.0, D - c_hat - j_hat),
         "gap_us": gap, "static_rung": static, "feasibility": "",
@@ -293,6 +393,7 @@ def assemble(cfg, timing, alone, rungs, rehearsal) -> dict:
                    "eps_c_ok": bool(max(alone["eps_c"], rehearsal["eps_c"])
                                     <= eps_target * (1 + 1e-9))},
         "note": NOTE,
+        "keepalive": keepalive or {"enabled": False},
     }
     calib["feasibility"] = feasibility_line(calib)
     return calib
@@ -333,9 +434,23 @@ def _yn(ok: bool) -> str:
     return "ok" if ok else "NO"
 
 
+def _v(x, f="{:.1f}") -> str:
+    return "n/a" if x is None else f.format(x)
+
+
+def split_text(sp: dict) -> str:
+    return (f"GPU span p10 / p50 = {_v(sp.get('g_p10'))} / {_v(sp.get('g_p50'))} us (first s "
+            f"{_v(sp.get('g_first'))}, last s {_v(sp.get('g_last'))}), launch-to-start p50 / p99 "
+            f"= {_v(sp.get('a_p50'))} / {_v(sp.get('a_p99'))} us, host exec - GPU span p50 / p99 = "
+            f"{_v(sp.get('eg_p50'))} / {_v(sp.get('eg_p99'))} us, detection uncertainty p99 / max "
+            f"= {_v(sp.get('u_p99'))} / {_v(sp.get('u_max'))} us")
+
+
 def preset_line(p: str, m: dict) -> str:
     drop = f", {m['n_dropped']} slots dropped (does not fit the period)" if m.get(
         "n_dropped") else ""
+    if m.get("n_dropped") and "n_dropped_stall" in m:
+        drop += f", of the dropped slots {m['n_dropped_stall']} after a CPU stall"
     s = (f"  preset {p}: C_1 = {m['c1_us']:.1f} us, J_1 = {m['j1_us']:.1f} us, service p50 / p99 / "
          f"p99.9 / p99.99 / max = {m['p50_us']:.1f} / {m.get('p99_us', float('nan')):.1f} / "
          f"{m['p999_us']:.1f} / {m.get('p9999_us', float('nan')):.1f} / "
@@ -344,7 +459,18 @@ def preset_line(p: str, m: dict) -> str:
     if "guarantee" in m:
         s += (f"; A4 {_yn(m['a4_ok'])}, bound <= D {_yn(m['deadline_ok'])}, typical load "
               f"(p50 R = {m.get('r_p50_us', float('nan')):.1f} us) {_yn(m['load_ok'])}")
+    if m.get("split"):
+        s += "; " + split_text(m["split"])
     return s
+
+
+def clock_line(m: dict) -> str | None:
+    """The second line under a preset line, or None when the clock state was not read."""
+    b, a = m.get("clock_before"), m.get("clock_after")
+    if b is None and a is None:
+        return None
+    return (f"    clock state before / after the block (read with the GPU idle): {fmt_clock(b)} / "
+            f"{fmt_clock(a)}")
 
 
 def _infeasible_message(measured_by_timing: list, cfg) -> str:
@@ -373,16 +499,26 @@ def calibrate(session, *, short: bool) -> dict:
     ran_slots, chunk_reps, rehearsal_s = (20000, 500, 10) if short else (
         c.ran_slots, c.chunk_reps, c.rehearsal_s)
     presets = list(RAN_PRESETS) if cfg.ran.preset == "auto" else [cfg.ran.preset]
+    # --short shortens the rung measurement on a GPU session (simulated: no minimum, see
+    # measure_rung)
+    rung_min = 0.5 if (short and not session.simulated) else None
     choice = None
     measured: dict = {}
     tried: list = []
+    filler = ka = None
+    if getattr(session, "keepalive", None):
+        filler = measure_filler(session, chunk_reps, min_s=rung_min)       # stage 0
+        ka = {"w_us": 2.0 * filler["w1_us"], "l_us": 2.0 * filler["l1_us"]}
 
     def measure(p):
         session.use_preset(p)
-        m = measure_alone(session, ran_slots)
+        m = measure_alone(session, ran_slots, ka=ka)
         m.update(session.preset_info())
         t = session.timing
         print(preset_line(p, assess(m, t["period_us"], t["deadline_us"], c.preset_load, c.rho)))
+        cl = clock_line(m)
+        if cl:
+            print(cl)
         return m
 
     for timing in timing_ladder(session.timing):
@@ -417,33 +553,63 @@ def calibrate(session, *, short: bool) -> dict:
              "n_stall_excluded": sel["n_stall_excluded"], "n_kernels": sel.get("n_kernels"),
              "substitutions": sel.get("substitutions", [])}
     tenant = session.tenant
-    rr = {"tenant": tenant.name, "rungs": list(tenant.rungs), "w1_us": [], "l1_us": [], "eps_w": []}
+    rr = {"tenant": tenant.name, "rungs": list(tenant.rungs), "w1_us": [], "l1_us": [], "eps_w": [],
+          "w_p50_us": []}
     for idx in range(len(tenant.rungs)):
-        m = measure_rung(session, idx, chunk_reps)
+        m = measure_rung(session, idx, chunk_reps, min_s=rung_min)
         rr["w1_us"].append(m["w1_us"])
         rr["l1_us"].append(m["l1_us"])
         rr["eps_w"].append(m["eps_w"])
+        rr["w_p50_us"].append(m["w_p50_us"])
     reh = rehearse(session, sel["c1_us"], rr["w1_us"], rr["l1_us"], rehearsal_s,
-                   j1_us=sel["j1_us"])
-    calib = assemble(cfg, session.timing, alone, rr, reh)
+                   j1_us=sel["j1_us"], ka=ka)
+    calib = assemble(cfg, session.timing, alone, rr, reh,
+                     keepalive_entry(cfg, filler, sel, reh) if filler else None)
     calib.update(created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), tenant=tenant.name,
                  short=bool(short), simulated=bool(session.simulated))
     print_calibration(calib)
     return calib
 
 
+def monotone_note(rungs, w1) -> str | None:
+    """One line if a smaller rung has a larger W_1 than a larger rung (the pair with the largest
+    ratio is named), else None."""
+    worst = None
+    for i in range(len(rungs)):
+        for j in range(i + 1, len(rungs)):
+            if w1[i] > w1[j] > 0:
+                r = w1[i] / w1[j]
+                if worst is None or r > worst[0]:
+                    worst = (r, rungs[i], rungs[j])
+    if worst is None:
+        return None
+    return (f"note: W_1 is not monotone in the rung size ({worst[1]} > {worst[2]}): short chunks "
+            f"are dominated by launch latency and clock state")
+
+
 def print_calibration(calib: dict) -> None:
     t = calib["timing"]
     sim = " [SIMULATED]" if calib.get("simulated") else ""
+    ka = calib.get("keepalive") or {}
     print(f"calibration{sim}: preset {calib['ran']['preset']}, T = {t['period_us']:.0f} us, "
           f"D = {t['deadline_us']:.0f} us, D' = {t['tight_deadline_us']:.0f} us"
-          + (" (RELAXED timing)" if t["relaxed"] else ""))
+          + (" (RELAXED timing)" if t["relaxed"] else "")
+          + (" | keep-alive ON" if ka.get("enabled") else ""))
+    if ka.get("enabled"):
+        print(f"  keep-alive: filler matmul n = {ka['size']}, W_hat = {ka['w_hat_us']:.1f} us, "
+              f"L_hat = {ka['l_hat_us']:.1f} us, {ka['per_slot']:.2f} per slot; the GPU is kept "
+              f"busy between slots (opt-in; the results describe this platform with the filler "
+              f"load)")
     print(f"  C_hat = {calib['c_hat_us']:.1f} us, J_hat = {calib['j_hat_us']:.1f} us, "
           f"bound at beta = 0: {calib['c_hat_us'] + calib['j_hat_us']:.1f} us")
-    print("  rung      W_1 us   W_hat us  L_hat us  rehearsed")
-    for r, w1, w, lh, rh in zip(calib["rungs"], calib["w1_us"], calib["w_hat_us"],
-                                calib["l_hat_us"], calib["rehearsed"]):
-        print(f"  {r:>6} {w1:>10.1f} {w:>10.1f} {lh:>9.1f}  {'yes' if rh else 'no'}")
+    print("  rung    W p50 us    W_1 us   W_hat us  L_hat us  rehearsed")
+    p50 = calib.get("w_p50_us") or [float("nan")] * len(calib["rungs"])
+    for r, wp, w1, w, lh, rh in zip(calib["rungs"], p50, calib["w1_us"], calib["w_hat_us"],
+                                    calib["l_hat_us"], calib["rehearsed"]):
+        print(f"  {r:>6} {wp:>10.1f} {w1:>10.1f} {w:>10.1f} {lh:>9.1f}  {'yes' if rh else 'no'}")
+    note = monotone_note(calib["rungs"], calib["w1_us"])
+    if note:
+        print(note)
     q = calib.get("quantile", 100)
     rule = (f"bounds are p{q:g} of the samples times (1 + rho)" if q < 100
             else "bounds are maxima after the k_out rule times (1 + rho)")

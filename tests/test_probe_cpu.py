@@ -82,3 +82,127 @@ def test_p7_fails_when_no_timing_fits(cfg, monkeypatch):
     r = _p7(cfg, monkeypatch, lambda p: (2500, 2600))
     assert r.status == "FAIL" and r.data["preset"] is None and len(r.data["scans"]) == 3
     assert "no preset meets the guarantee conditions" in r.summary
+
+
+# ------------------------------------------------------------------ P10 (clock state, keep-alive)
+
+HOT = 43.5                # nominal GPU span of preset XXS on the simulator (39 to 48 us)
+SAMPLES = [{"sm_mhz": 2100.0, "pstate": "P0", "power_w": 40.0, "temp_c": 60.0}]
+
+
+def _p10(cfg, monkeypatch, *, dvfs=None, late_done=False):
+    from slotguard import backend_torch, clock, experiment, probe, tenants
+    fake = FakeClock()
+
+    class Backend(SimBackend):
+        def __init__(self, ran, tenant, **kw):
+            assert kw["streams"] == "one pair" and tenant is None and kw["filler"] is not None
+            spec = default_spec("matmul", cfg, discipline="fifo", seed=1, preset=ran)
+            spec.ai_service_us = []           # no tenant: the filler is index 0, as on the GPU
+            spec.ka_service_us = (76.0, 80.0)
+            spec.dvfs = dvfs
+            super().__init__(fake, spec)
+
+        def warm_up(self):
+            pass
+
+        def done(self, h):
+            # a completion that the host can only see in the second half of every 1 ms
+            return super().done(h) and (not late_done or fake.peek() % 1_000_000 >= 500_000)
+
+    @contextlib.contextmanager
+    def region(cfg, **kw):
+        yield
+
+    monkeypatch.setattr(backend_torch, "TorchBackend", Backend)
+    monkeypatch.setattr(backend_torch, "make_streams", lambda a, b: "one pair")
+    monkeypatch.setattr(clock, "PerfClock", lambda: fake)
+    monkeypatch.setattr(experiment, "timed_region", region)
+    monkeypatch.setattr(tenants, "Filler", lambda n, **kw: object())
+    # shortened durations; the filler warm prefix stays long (virtual time starts cold)
+    for k, v in (("P10_WARM_S", 0.1), ("P10_MEAS_S", 0.3), ("P10_B_S", 0.05),
+                 ("P10_FILLER_WARM_S", 0.3), ("P10_FILLER_S", 0.05)):
+        monkeypatch.setattr(probe, k, v)
+    return probe.p10_clock(cfg, {p: p for p in RAN_PRESETS}, hot_span=lambda ran: HOT,
+                           sampler=lambda seconds: (lambda: list(SAMPLES)),
+                           sleep=lambda s: fake.advance(int(s * 1e9)))
+
+
+def test_p10_clock_model_slow_down_restored_by_gated_keepalive(cfg, monkeypatch):
+    r = _p10(cfg, monkeypatch, dvfs=(20000, 0.45, 50.0))
+    d = r.data
+    assert r.status == "WARN" and d["decision"] == "keepalive_gated"
+    assert d["preset"] == "XXS" and len(d["rows"]) == 9 and d["g_hot"] == HOT
+    for T in (500, 1000, 2000):
+        assert f"T = {T} us x" in r.summary                      # the factor per period
+        off = next(x for x in d["rows"] if x["T_us"] == T and x["keepalive"] == "off")
+        on = next(x for x in d["rows"] if x["T_us"] == T and x["keepalive"] == "gated")
+        assert off["g_last"] > 0.4 * T and on["g_p50"] <= 1.25 * HOT and on["ka_per_slot"] > 0
+        assert off["ka_per_slot"] == 0 and off["eg_p50"] < 10 and off["u_p99"] < 10
+    assert d["decision_line"].startswith("decision: keepalive_gated: ")
+    assert "clock during B: SM 2100 MHz P0" in r.summary
+    assert "does not explain it" in r.summary         # the fake sampler reports a fixed clock
+
+
+def test_p10_no_slow_down_passes(cfg, monkeypatch):
+    r = _p10(cfg, monkeypatch)
+    assert r.status == "PASS" and r.data["decision"] == "not_needed" and r.action == ""
+    assert r.data["decision_line"].startswith("decision: not_needed: ")
+
+
+def test_p10_late_completion_is_a_detection_artefact(cfg, monkeypatch):
+    r = _p10(cfg, monkeypatch, late_done=True)
+    assert r.status == "FAIL" and r.data["decision"] == "detection_artefact"
+    assert "detection uncertainty p99" in r.summary and "STOP" in r.action
+
+
+def _vrow(T, mode, g, *, g_last=None, g_p10=None, eg=2.0, u=3.0, a=20.0, clk=None):
+    return {"T_us": float(T), "keepalive": mode, "g_p50": g, "g_last": g if g_last is None
+            else g_last, "g_p10": g if g_p10 is None else g_p10, "eg_p50": eg, "u_p99": u,
+            "a_p50": a, "clock": clk}
+
+
+def _rows(off, gated, free, clk=None):
+    out = []
+    for T, o, gt, f in zip((500, 1000, 2000), off, gated, free):
+        out += [_vrow(T, "off", o, clk=clk), _vrow(T, "gated", gt), _vrow(T, "free", 300, g_p10=f)]
+    return out
+
+
+def test_clock_verdict_pure_cases():
+    from slotguard.probe import clock_verdict
+    hot = {"sm_mhz_p50": 2100.0}
+    slow = (200.0, 400.0, 800.0)                     # hot reference 100 us
+    st, text, dec = clock_verdict(_rows(slow, (300, 300, 300), (110, 110, 110)), 100.0, hot)
+    assert (st, dec) == ("WARN", "keepalive_free_only") and "clock not readable" in text
+    st, text, dec = clock_verdict(_rows(slow, (300, 300, 300), (300, 300, 300)), 100.0, hot)
+    assert (st, dec) == ("WARN", "keepalive_ineffective")
+    st, text, dec = clock_verdict(_rows(slow, (300, 110, 110), (110, 110, 110)), 100.0, hot)
+    assert dec == "keepalive_gated" and "1000, 2000 us but not at 500 us" in text
+    st, text, dec = clock_verdict(_rows(slow, (110, 110, 110), (300, 300, 300)), 100.0, hot)
+    assert dec == "keepalive_gated" and "every period" in text
+    st, text, dec = clock_verdict(_rows((100, 105, 110), (300,) * 3, (300,) * 3), 100.0, hot)
+    assert (st, dec) == ("PASS", "not_needed")
+    # missing rows or no hot reference
+    rows = [r for r in _rows(slow, (110,) * 3, (110,) * 3) if r["T_us"] != 1000.0
+            or r["keepalive"] != "off"]
+    assert clock_verdict(rows, 100.0, hot)[2] == "undetermined"
+    assert clock_verdict(_rows(slow, (110,) * 3, (110,) * 3), None, hot)[2] == "undetermined"
+    assert clock_verdict([], 100.0, hot)[2] == "undetermined"
+    # the sampled clock explains the factor, or does not; unreadable
+    rows = _rows(slow, (110,) * 3, (110,) * 3, clk={"sm_mhz_p50": 1050.0})
+    text = clock_verdict(rows, 100.0, hot)[1]
+    assert "T = 500 us x2.00, consistent with clock scaling" in text
+    assert "T = 2000 us x8.00, the reported SM clock does not explain it" in text
+    assert "clock not readable" in clock_verdict(rows, 100.0, {"sm_mhz_p50": None})[1]
+    # detection artefact: host exec - G or the detection uncertainty too large (off rows only)
+    rows = _rows(slow, (110,) * 3, (110,) * 3)
+    rows[0]["eg_p50"] = 45.0                         # > max(30, 0.2 * 200)
+    assert clock_verdict(rows, 100.0, hot)[:3:2] == ("FAIL", "detection_artefact")
+    rows = _rows(slow, (110,) * 3, (110,) * 3)
+    rows[3]["u_p99"] = 31.0
+    assert clock_verdict(rows, 100.0, hot)[2] == "detection_artefact"
+    # launch latency note
+    rows = _rows(slow, (110,) * 3, (110,) * 3)
+    rows[6]["a_p50"] = 50.0
+    assert "wake-up latency" in clock_verdict(rows, 100.0, hot)[1]

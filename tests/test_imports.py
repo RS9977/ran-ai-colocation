@@ -4,8 +4,8 @@ import sys
 
 from slotguard.experiment import child_env
 
-LEFT = ["config", "clock", "policy", "dispatcher", "backend_sim", "analysis", "plots", "calibrate",
-        "experiment", "cli"]
+LEFT = ["config", "clock", "clockstate", "policy", "dispatcher", "backend_sim", "analysis", "plots",
+        "calibrate", "experiment", "cli"]
 RIGHT = ["backend_torch", "ran", "tenants", "probe", "xproc", "greenctx"]
 
 

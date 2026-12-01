@@ -119,7 +119,8 @@ class TorchBackend:
     """Two pool streams, pre-recorded event rings, a flush (stream.query) after every launch."""
 
     def __init__(self, ran, tenant, *, ran_priority: int, ai_priority: int, flush: bool = True,
-                 ring: int = 64, max_backlog: int = 8, depth: int = 2, streams=None) -> None:
+                 ring: int = 64, max_backlog: int = 8, depth: int = 2, streams=None,
+                 filler=None) -> None:
         # GPU-only: not exercised in CI
         # `streams` = a (s_ran, s_ai, info) triple from make_streams, reused across backends: every
         # new stream that runs cuBLAS costs a workspace (about 8 MiB) that is never freed,
@@ -127,6 +128,7 @@ class TorchBackend:
         assert ring > max_backlog + depth, "event ring must exceed max_backlog + depth"
         self.ran, self.tenant, self.ring, self.flush = ran, tenant, ring, flush
         self.n_rungs = len(tenant.rungs) if tenant is not None else 0
+        self.filler = filler          # keep-alive: launch_ai(n_rungs) issues it (opt-in)
         self.s_ran, self.s_ai, self.streams_info = (
             streams if streams is not None else make_streams(ran_priority, ai_priority))
         ev = torch.cuda.Event
@@ -139,6 +141,7 @@ class TorchBackend:
             e.record(self.s_ai)
         torch.cuda.synchronize()
         self._q = [e.query for e in self._e1 + self._ea]
+        self._q0 = [e.query for e in self._e0]
         self._graphs = ran.graphs if ran is not None else []
         self._ri = 0
         self._ai = 0
@@ -164,7 +167,10 @@ class TorchBackend:
         self._ai = (j + 1) % self.ring
         s = self.s_ai
         self._set(s)
-        self.tenant.launch(rung_idx)
+        if rung_idx == self.n_rungs:
+            self.filler.launch()
+        else:
+            self.tenant.launch(rung_idx)
         self._ea[j].record(s)
         if self.flush:
             s.query()
@@ -173,6 +179,11 @@ class TorchBackend:
     def done(self, h: int) -> bool:
         # GPU-only: not exercised in CI
         return self._q[h]()
+
+    def started(self, h: int) -> bool:
+        """The RAN stream has reached slot h (its start event is complete). RAN handles only."""
+        # GPU-only: not exercised in CI
+        return self._q0[h]()
 
     def gpu_span_us(self, h: int) -> float:
         # GPU-only: not exercised in CI
@@ -198,6 +209,9 @@ class TorchBackend:
         for idx in range(self.n_rungs):
             for _ in range(3):
                 h = self.launch_ai(idx)
+        if self.filler is not None:
+            for _ in range(3):
+                h = self.launch_ai(self.n_rungs)
         torch.cuda.synchronize()
         if self._graphs and self._graphs[0] is not None:
             hr = self.launch_ran(0)
@@ -212,8 +226,8 @@ class TorchBackend:
 class EagerCpuBackend:
     """Synchronous CPU execution of the real RAN and tenant code. Timings mean nothing."""
 
-    def __init__(self, ran, tenant) -> None:
-        self.ran, self.tenant = ran, tenant
+    def __init__(self, ran, tenant, filler=None) -> None:
+        self.ran, self.tenant, self.filler = ran, tenant, filler
         self.n_rungs = len(tenant.rungs) if tenant is not None else 0
         self._spans: list[float] = []
 
@@ -224,10 +238,16 @@ class EagerCpuBackend:
         return len(self._spans) - 1
 
     def launch_ai(self, rung_idx: int) -> int:
-        self.tenant.launch(rung_idx)
+        if rung_idx == self.n_rungs:
+            self.filler.launch()
+        else:
+            self.tenant.launch(rung_idx)
         return -1
 
     def done(self, h: int) -> bool:
+        return True
+
+    def started(self, h: int) -> bool:
         return True
 
     def gpu_span_us(self, h: int) -> float:

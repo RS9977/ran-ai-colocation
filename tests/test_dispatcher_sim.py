@@ -188,3 +188,109 @@ def test_levels_and_pattern(cfg):
     log = run_block(b, clk, NoAI(), n_slots=50, period_ns=T, levels=levels_for("DDDDU", 50))
     spans = log.s_gpu_span_us
     assert spans[log.s_level == 1].max() < spans[log.s_level == 0].min()
+
+
+# ------------------------------------------------------------------ start / completion bounds
+
+def test_started_and_start_time_between_launch_and_done():
+    clk = FakeClock()
+    sim = SimBackend(clk, spec())
+    h = sim.launch_ai(1)                 # 5 ms chunk
+    r = sim.launch_ran(0)                # waits behind it (one server)
+    assert sim.started(h) and not sim.started(r)
+    clk.advance(5_100 * US)
+    assert sim.started(r)
+    clk2 = FakeClock()
+    b = SimBackend(clk2, spec())
+    log = run_block(b, clk2, FreeRun(1, depth=1), n_slots=200, period_ns=T, max_backlog=8)
+    fin = log.s_done_ns >= 0
+    seen = fin & (log.s_start_ns >= 0)
+    assert seen.sum() > 50
+    assert (log.s_start_ns[seen] >= log.s_submit_done_ns[seen]).all()
+    assert (log.s_start_ns[seen] <= log.s_done_ns[seen]).all()
+    dropped = log.s_dropped == 1
+    assert dropped.any()
+    assert (log.s_start_ns[dropped] == -1).all() and (log.s_done_lo_ns[dropped] == -1).all()
+
+
+def test_completion_lower_bound(cfg):
+    clk = FakeClock()                    # 2 us per now()
+    b = SimBackend(clk, default_spec("matmul", cfg, discipline="fifo", seed=3))
+    log = run_block(b, clk, NoAI(), n_slots=400, period_ns=T)
+    fin = log.s_done_ns >= 0
+    assert fin.all()
+    lo, done = log.s_done_lo_ns, log.s_done_ns
+    assert (lo <= done).all() and (lo >= log.s_submit_done_ns).all()
+    assert (np.diff(lo) >= 0).all()
+    u = done - lo
+    assert u.max() <= 4 * 2 * US           # an undisturbed slot: a few ticks
+    # the true completion (simulator trace) lies in (lo, done]
+    tr = b.trace()
+    t0 = log.t0_ns
+    true_fin = np.array([f for _, _, f, ran in tr if ran]) - t0
+    assert (true_fin > lo).all() and (true_fin <= done).all()
+
+
+def test_cpu_stall_inside_a_slot_shows_as_detection_uncertainty():
+    clk = FakeClock()
+    b = SimBackend(clk, spec())
+    t0 = 5_000_000
+    clk.add_stall(t0 + 50 * T + 50 * US, 300 * US)        # slot 50 runs 130 to 160 us
+    log = run_block(b, clk, NoAI(), n_slots=100, period_ns=T, stall_ns=100 * US)
+    u = (log.s_done_ns - log.s_done_lo_ns) / 1000.0
+    assert abs(u[50] - 300) <= 10 and log.s_cpu_stall[50] == 1
+    others = np.delete(u, 50)
+    assert others.max() <= 8
+
+
+def test_catch_up_after_long_stall_drops_nothing():
+    # regression test of the release-before-completion-poll order: a CPU stall of 12 periods with
+    # a fast GPU. Completions are polled before every release, so the overdue releases are
+    # launched one by one onto a queue that the GPU keeps emptying; nothing is dropped.
+    clk = FakeClock()
+    b = SimBackend(clk, spec(ran_service_us=[(20, 30), (10, 15)]))
+    t0 = 5_000_000
+    clk.add_stall(t0 + 20 * T + 200 * US, 12 * T)
+    log = run_block(b, clk, NoAI(), n_slots=100, period_ns=T, max_backlog=8, stall_ns=100 * US)
+    assert log.n_stalls == 1
+    assert log.s_dropped.sum() == 0 and (log.s_done_ns >= 0).all()
+    assert log.max_ran_outstanding < 8
+
+
+class _JustBeforeRelease:
+    """Each slot finishes 1 ns before the next release. `done` answers for the loop-top time
+    (FakeClock grid: 2 us), so the completion first shows in the iteration that releases the next
+    slot: the case in which a release-first loop counted the next slot as queued."""
+    n_rungs = 0
+
+    def __init__(self, clk, t0):
+        self.clk, self.t0, self.fin = clk, t0, []
+
+    def launch_ran(self, level):
+        k = len(self.fin)
+        self.fin.append(self.t0 + (k + 1) * T - 1)
+        return k
+
+    def launch_ai(self, rung_idx):
+        raise AssertionError("no AI work in this test")
+
+    def done(self, h):
+        return self.clk.peek() - self.clk.tick_ns >= self.fin[h]
+
+    def gpu_span_us(self, h):
+        return 400.0
+
+    def drain(self):
+        pass
+
+
+def test_slot_finishing_before_the_next_release_is_not_queued():
+    from slotguard.analysis import service_us
+    clk = FakeClock()
+    b = _JustBeforeRelease(clk, 5_000_000)
+    log = run_block(b, clk, NoAI(), n_slots=200, period_ns=T)
+    X = (log.s_done_ns - log.s_submit_done_ns) / 1000.0
+    S = service_us(log.s_submit_done_ns, log.s_done_ns)
+    assert np.array_equal(X, S)
+    assert (log.s_done_ns[:-1] <= log.s_submit_done_ns[1:]).all()
+    assert (log.s_start_ns == -1).all()          # a backend without started(): no start times

@@ -147,3 +147,74 @@ def test_backoff_sequence_and_decay():
     for s in range(4096 * 10):
         g.on_slot_done(10_000 + s, 1, 1, 2, False)
     assert g.backoff_len == 8
+
+
+# ------------------------------------------------------------------ keep-alive wrapper
+
+def keepalive(inner=None, **kw):
+    from slotguard.policy import KeepAlive
+    args = dict(w_ns=100 * US, l_ns=20 * US, guard_ns=20 * US, cpu_guard_ns=10 * US)
+    args.update(kw)
+    return KeepAlive(inner if inner is not None else NoAI(), 9, **args)
+
+
+def test_keepalive_inner_first_and_r1():
+    k = keepalive(FreeRun(3, depth=2))
+    assert k.decide(0, T, True, 1) == 3 and k.depth == 2 and k.n_keepalive == 0
+    assert k.last_wcet_ns == -1 and k.last_planned_cross is False
+    g = gated(beta_ns=300 * US)
+    k = keepalive(g)
+    c = k.decide(0, 100 * US, True, 1)                 # the inner policy plans a crossing
+    assert c is not None and k.last_planned_cross is True and k.last_wcet_ns == g.w_hat[c]
+    k = keepalive()
+    assert k.depth == 1                                  # NoAI has depth 0
+    assert k.decide(0, 10 * T, False, 1) is None        # R1: RAN busy
+    assert k.decide(0, 10 * T, True, 1) == 9 and k.n_keepalive == 1
+
+
+def test_keepalive_r3_r4_boundaries():
+    # R3 with beta = 0: now + W + guard <= r_next; equality issues, one ns later refuses
+    k = keepalive()
+    r = 120 * US
+    assert k.decide(0, r, True, 1) == 9
+    assert keepalive().decide(1, r, True, 1) is None
+    assert k.last_wcet_ns == 100 * US and k.last_planned_cross is False
+    # R4: now + L + cpu_guard <= r_next (L above W here so that R4 is the binding rule)
+    k = keepalive(w_ns=1 * US, guard_ns=0, l_ns=50 * US)
+    assert k.decide(0, 60 * US, True, 1) == 9
+    assert keepalive(w_ns=1 * US, guard_ns=0, l_ns=50 * US).decide(1, 60 * US, True, 1) is None
+
+
+def test_keepalive_min_interval_and_free():
+    k = keepalive(min_interval_ns=50 * US)
+    assert k.decide(0, 10 * T, True, 1) == 9
+    assert k.decide(49 * US, 10 * T, True, 1) is None
+    assert k.decide(50 * US, 10 * T, True, 1) == 9 and k.n_keepalive == 2
+    f = keepalive(gated=False)
+    assert f.decide(0, 1, True, 1) == 9                 # ignores the release
+    assert f.last_wcet_ns == -1 and f.last_planned_cross is False
+    assert f.decide(0, 1, False, 1) is None             # but never while the RAN runs
+
+
+def test_keepalive_forwarding_and_backoff():
+    g = gated(adapt=True)
+    k = keepalive(g)
+    k.on_chunk_done(9, 10**9, False)                    # filler: not forwarded
+    assert g.n_backoff == 0 and g.w_hat[0] == 50 * US and k.n_backoff == 0
+    k.on_chunk_done(0, g.w_hat[0] + 1, False)           # AI chunk: forwarded
+    assert g.n_backoff == 1 and k.n_backoff == 1
+    k.on_slot_done(10, 10**6, 1, 10**6, False)
+    assert g.c_hat > 150 * US
+
+
+def test_keepalive_leaves_the_static_reservation_its_turn():
+    g = gated(static=True)                        # offset in the period: C_hat + J_hat = 180 us
+    r_next = 2 * T
+    off = r_next - T + 180 * US
+    assert g.next_issue_ns(r_next, 2) == off and gated().next_issue_ns(r_next, 2) is None
+    k = keepalive(gated(static=True))             # filler W + guard = 120 us
+    assert k.decide(off - 119 * US, r_next, True, 2) is None    # would still run at the offset
+    assert k.decide(off - 120 * US, r_next, True, 2) == 9       # ends in time
+    assert k.decide(off, r_next, True, 2) == 2                  # the static chunk itself
+    assert k.inner.next_issue_ns(r_next, 2) is None             # issued: fillers may follow
+    assert k.decide(off + 200 * US, r_next, True, 2) == 9

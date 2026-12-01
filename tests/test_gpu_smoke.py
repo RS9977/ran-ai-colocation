@@ -79,3 +79,42 @@ def test_xproc_child_starts():
     out, _ = p.communicate(timeout=120)
     lines = out.strip().splitlines()
     assert lines[0] == "READY" and json.loads(lines[-1])["chunks"] >= 20
+
+
+def test_started_keepalive_block_and_clock_state(session):
+    import time
+
+    from slotguard.backend_torch import TorchBackend, make_streams
+    from slotguard.clockstate import read
+    from slotguard.dispatcher import run_block
+    from slotguard.policy import KeepAlive, NoAI
+    from slotguard.ran import build_ran
+    from slotguard.tenants import Filler
+    be = TorchBackend(build_ran("XXS"), None, ran_priority=0, ai_priority=0,
+                      streams=make_streams(0, 0), filler=Filler(512))
+    be.warm_up()
+    # the start event of a slot reads complete no later than its end event
+    for _ in range(20):
+        h = be.launch_ran(0)
+        start = None
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if start is None and be.started(h):
+                start = True
+            if be.done(h):
+                break
+        assert start is True
+    be.drain()
+    # a 2 s block with the gated keep-alive logs filler chunks and start times
+    pol = KeepAlive(NoAI(), be.n_rungs, w_ns=600_000, l_ns=100_000, guard_ns=20_000,
+                    cpu_guard_ns=10_000)
+    with session.region():
+        log = run_block(be, session.clock, pol, n_slots=1000, period_ns=2_000_000,
+                        chunk_capacity=400_000)
+    fin = log.s_done_ns >= 0
+    assert log.completed and not log.chunk_log_full and fin.all()
+    assert (log.c_rung_idx == be.n_rungs).sum() > 100 and pol.n_keepalive > 100
+    assert (log.s_start_ns[fin] >= 0).mean() > 0.5
+    assert (log.s_done_lo_ns[fin] <= log.s_done_ns[fin]).all()
+    d = read(session.cfg.platform.nvidia_smi_exe)
+    assert isinstance(d, dict) and {"sm_mhz", "pstate", "ok", "detail"} <= set(d)

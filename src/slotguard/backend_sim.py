@@ -32,6 +32,10 @@ class SimSpec:
     seed: int = 0
     ran_tail: tuple | None = None  # (probability, lo_us, hi_us): a platform disturbance that
     #                                adds to the service time of a RAN slot (own random stream)
+    ka_service_us: tuple | None = None  # keep-alive filler (lo, hi); launch_ai(n_rungs) issues it
+    ka_launch_us: tuple = (15, 20)
+    dvfs: tuple | None = None     # (window_us, util_target, max_factor): load-following clock
+    #                               model for tests; None = fixed clock (no effect, no draw)
 
 
 class SimBackend:
@@ -55,6 +59,9 @@ class SimBackend:
         self._free_at = 0
         self._ai_busy_until = -1
         self._n_chunks = 0
+        self._dvfs = spec.dvfs
+        self._recent: deque = deque()     # (start, nominal service) of recently started jobs
+        self._recent_sum = 0
 
     def _draw(self, lo_hi) -> int:
         lo, hi = lo_hi
@@ -83,6 +90,11 @@ class SimBackend:
         return self._enqueue(svc, True)
 
     def launch_ai(self, rung_idx: int) -> int:
+        if rung_idx == self.n_rungs:              # the keep-alive filler
+            if self.spec.ka_service_us is None:
+                raise ValueError("launch_ai(n_rungs) needs SimSpec.ka_service_us (keep-alive)")
+            self.clock.advance(self._draw(self.spec.ka_launch_us))
+            return self._enqueue(self._draw(self.spec.ka_service_us), False)
         self.clock.advance(self._draw(self.spec.ai_launch_us))
         svc = self._draw(self.spec.ai_service_us[rung_idx])
         if self.spec.slow_from is not None and self._n_chunks >= self.spec.slow_from:
@@ -102,6 +114,8 @@ class SimBackend:
             else:
                 take_ran = bool(pr) and arr[pr[0]] <= start
             h = pr.popleft() if take_ran else pa.popleft()
+            if self._dvfs is not None:
+                self._scale(h, start)
             fin = start + self._service[h]
             self._start[h] = start
             self._finish[h] = fin
@@ -109,10 +123,30 @@ class SimBackend:
             if not take_ran:
                 self._ai_busy_until = fin
 
+    def _scale(self, h: int, start: int) -> None:
+        """Load-following clock: the busy fraction of the trailing window (nominal service of the
+        jobs started in it, this job excluded) sets the slow-down factor of this job."""
+        window_us, target, fmax = self._dvfs
+        w = int(window_us * 1000)
+        rec = self._recent
+        while rec and rec[0][0] <= start - w:
+            self._recent_sum -= rec.popleft()[1]
+        u = self._recent_sum / w
+        f = fmax if u <= 0 else min(fmax, max(1.0, target / u))
+        nominal = self._service[h]
+        rec.append((start, nominal))
+        self._recent_sum += nominal
+        self._service[h] = int(nominal * f)
+
     def done(self, h: int) -> bool:
         now = self.clock.peek()
         self._settle(now)
         return self._finish[h] <= now
+
+    def started(self, h: int) -> bool:
+        now = self.clock.peek()
+        self._settle(now)
+        return self._start[h] <= now
 
     def gpu_span_us(self, h: int) -> float:
         return self._service[h] / 1000.0
@@ -167,5 +201,13 @@ def default_spec(tenant: str, cfg, *, discipline: str, seed: int, preset: str = 
     for r in rungs:
         v = ai_service_us(tenant, r, cfg.tenants.matmul.n)
         ai.append((0.95 * v, v))
+    ka = cfg.platform.keepalive
+    kv = filler_service_us(ka.size)
     return SimSpec(ran_service_us=[(130 * s, 160 * s), (50 * s, 65 * s)], ran_launch_us=(15, 25),
-                   ai_service_us=ai, ai_launch_us=(15, 20), discipline=discipline, seed=seed)
+                   ai_service_us=ai, ai_launch_us=(15, 20), discipline=discipline, seed=seed,
+                   ka_service_us=(0.95 * kv, kv) if ka.enabled else None)
+
+
+def filler_service_us(size: int) -> float:
+    """Stand-in nominal duration of the keep-alive filler (a stand-in, not a measurement)."""
+    return 80.0 * (size / 512) ** 3

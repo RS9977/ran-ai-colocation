@@ -200,6 +200,26 @@ class MemcpyTenant:
         return {"ok": ok, "bytes_checked": n}
 
 
+class Filler:
+    """Keep-alive filler (opt-in): one n x n matmul per launch, issued between RAN slots so that a
+    laptop GPU does not lower its clock. Not an AI tenant: it does no useful work and is not
+    verified. `nominal_us` is the simulator's stand-in duration, not a measurement."""
+
+    name = "keepalive"
+
+    def __init__(self, n: int, *, device: str = "cuda", seed: int = 0) -> None:
+        self.n, self.device = int(n), device
+        g = torch.Generator().manual_seed(seed)
+        self.A = torch.randn(n, n, generator=g).to(device)
+        self.B = torch.randn(n, n, generator=g).to(device)
+        self.C = torch.zeros(n, n, device=device)
+        self.nominal_us = 80.0 * (self.n / 512) ** 3
+        self._mm = torch.mm
+
+    def launch(self) -> None:
+        self._mm(self.A, self.B, out=self.C)
+
+
 class Slowed:
     """Fault injection: from chunk `from_chunk` on, launch rung idx+1 when asked for idx."""
 

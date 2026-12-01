@@ -15,7 +15,8 @@ LITERAL_COLUMNS = [
     "jit_max", "xg_p50", "xg_p99", "ai_work_per_s", "ai_norm", "ai_vs_ceiling", "n_chunks",
     "n_overrun", "bound_us", "n_bound_viol", "n_bound_episodes", "tightness", "n_exceed_c",
     "n_exceed_j", "backoffs", "c_hat_us", "j_hat_us", "temp_start", "temp_end", "mem_peak_mb",
-    "stalls", "valid",
+    "stalls", "valid", "g_p50", "g_first", "g_last", "det_unc_p99", "keepalive", "n_keepalive",
+    "n_ka_overrun", "clk_sm_start", "clk_sm_end",
 ]
 
 
@@ -329,3 +330,116 @@ def test_sustained_failure_is_above_the_floor_despite_one_episode():
     # a single short burst is still judged by the episode test
     cmp = compare_floor([row("prio", n=20000, miss=40, ep=1)], floor, "D")
     assert not cmp["gross_rate"] and cmp["verdict"] == "not_above"
+
+
+# ------------------------------------------------------------------ split of X (third laptop run)
+
+PT = 500_000          # period, ns
+
+
+def _split_log(n=300):
+    """Hand-made slot log: launch-to-start 30 us, host execution 200 us, GPU span 190 us,
+    detection uncertainty 3 us, with marked exceptions (see test_split_stats_every_field)."""
+    k = np.arange(n, dtype=np.int64)
+    rel = k * PT
+    e = np.full(n, 200_000, np.int64)
+    G = np.full(n, 190.0)
+    e[:31], G[:31] = 160_000, 150.0                  # first tenth: G 150
+    e[271:], G[271:] = 260_000, 250.0                # last tenth: G 250
+    e[100], G[100] = 320_000, 300.0                  # a long slot, host exec - G 20
+    e[250] = 460_000                                 # runs past the next launch: 251 queued
+    start = rel + 60_000
+    start[200] = -1                                  # start never seen
+    done = start.copy()
+    done[start < 0] = rel[200] + 260_000
+    done[start >= 0] = start[start >= 0] + e[start >= 0]
+    lo = done - 3_000
+    lo[50] = done[50] - 30_000                       # one slot detected 30 us late
+    return {"s_release_ns": rel, "s_submit_start_ns": rel + 10_000,
+            "s_submit_done_ns": rel + 30_000, "s_done_ns": done,
+            "s_gpu_span_us": G.astype(np.float32), "s_start_ns": start, "s_done_lo_ns": lo}
+
+
+def test_split_stats_every_field():
+    from slotguard.analysis import split_stats
+    a = _split_log()
+    use = np.ones(300, bool)
+    use[10] = False
+    sp = split_stats(a, use, PT)
+    # in the mask: 1..299 without 10 (not in use), 200 (start unseen), 251 (launched behind 250)
+    assert sp["n"] == 296
+    assert sp["a_p50"] == sp["a_p99"] == 30.0
+    assert sp["e_p50"] == 200.0 and sp["e_p99"] == 260.0
+    assert (sp["g_p10"], sp["g_p50"], sp["g_p99"]) == (190.0, 190.0, 250.0)
+    assert sp["eg_p50"] == sp["eg_p99"] == 10.0
+    assert (sp["u_p50"], sp["u_p99"], sp["u_max"], sp["n_u_gt20"]) == (3.0, 3.0, 30.0, 1)
+    assert sp["g_first"] == 150.0 and sp["g_last"] == 250.0       # first / last tenth (< 4 s)
+    # X above its own p99 (290 us): slots 100 (X 350) and 250 (X 490)
+    assert (sp["tail_a"], sp["tail_g"], sp["tail_eg"]) == (30.0, 190.0, 20.0)
+
+
+def test_split_stats_empty_and_excluded():
+    from slotguard.analysis import SPLIT_KEYS, split_stats
+    a = _split_log()
+    sp = split_stats(a, np.zeros(300, bool), PT)
+    assert sp["n"] == 0 and sp["n_u_gt20"] == 0
+    assert all(sp[k] is None for k in SPLIT_KEYS if k not in ("n", "n_u_gt20"))
+    empty = {k: v[:0] for k, v in a.items()}
+    assert split_stats(empty, np.zeros(0, bool), PT)["n"] == 0
+    # every slot launched behind a running one: nothing in the mask, the uncertainty remains
+    b = dict(a, s_done_ns=a["s_release_ns"] + PT + 20_000)
+    sp = split_stats(b, np.ones(300, bool), PT)
+    assert sp["n"] == 0 and sp["g_p50"] is None and sp["u_max"] is not None
+    # old logs (no start / lower bound): no split, no uncertainty
+    old = {k: v for k, v in a.items() if k not in ("s_start_ns", "s_done_lo_ns")}
+    sp = split_stats(old, np.ones(300, bool), PT)
+    assert sp["n"] == 0 and sp["u_p99"] is None
+
+
+def _summary_block(tmp_path=None):
+    from slotguard.analysis import Block
+    n = 300
+    a = _split_log(n)
+    a.update(s_level=np.zeros(n, np.int8), s_ai_out=np.zeros(n, np.int8),
+             s_cpu_stall=np.zeros(n, np.int8), s_dropped=np.zeros(n, np.int8),
+             s_warmup=np.zeros(n, np.int8))
+    us = 1000
+    issue = np.array([1000, 2000, 3000, 4000, 5000], np.int64) * us
+    dur = np.array([50, 120, 80, 50, 300], np.int64) * us
+    a.update(c_rung=np.array([16, 0, 32, 0, 0], np.int32), c_issue_ns=issue,
+             c_launch_done_ns=issue + 15 * us, c_done_ns=issue + dur,
+             c_wcet_us=np.array([60, 100, 70, 100, 100], np.float32),
+             c_next_release_ns=issue + 400 * us, c_planned_cross=np.zeros(5, np.int8))
+    meta = {"mode": "slotguard", "cond_id": "slotguard-b0", "period_us": 500.0,
+            "deadline_us": 1500.0, "tight_deadline_us": 500.0, "rungs": [16, 32],
+            "work_units": [1.0, 2.0], "warmup_slots": 0, "n_slots_total": n, "valid": True,
+            "keepalive": {"enabled": True}, "clock_start": {"sm_mhz": 210.0},
+            "clock_end": None}
+    return Block("mem", a, meta, np.zeros(48, np.int64))
+
+
+def test_summarize_block_counts_filler_chunks_apart():
+    from slotguard.analysis import summarize_block
+    row = summarize_block(_summary_block(), {})
+    assert row["n_chunks"] == 2 and row["n_overrun"] == 1          # rung 32: 80 us > 70 us
+    assert row["n_keepalive"] == 3 and row["n_ka_overrun"] == 2
+    assert row["ai_work_per_s"] == pytest.approx(3.0 / (300 * PT / 1e9))
+    assert row["_median_chunk_us"] == 65.0
+    assert row["keepalive"] == 1 and row["clk_sm_start"] == 210.0 and row["clk_sm_end"] == ""
+    assert row["g_p50"] == 190.0 and row["g_first"] == 150.0 and row["det_unc_p99"] == 3.0
+    assert row["g_last"] != ""
+
+
+def test_block_file_without_the_new_slot_arrays_loads(tmp_path):
+    from slotguard.analysis import load_block, summarize_block
+    from slotguard.experiment import write_block
+    b = _summary_block()
+    arrays = {k: v for k, v in b.arrays.items() if k not in ("s_start_ns", "s_done_lo_ns")}
+    arrays["loop_hist"] = b.loop_hist
+    meta = {k: v for k, v in b.meta.items() if k not in ("keepalive", "clock_start", "clock_end")}
+    write_block(str(tmp_path / "old.npz"), arrays, meta)
+    blk = load_block(str(tmp_path / "old.npz"))
+    assert (blk.arrays["s_start_ns"] == -1).all() and (blk.arrays["s_done_lo_ns"] == -1).all()
+    row = summarize_block(blk, {})
+    assert row["keepalive"] == 0 and row["g_p50"] == "" and row["det_unc_p99"] == ""
+    assert row["n_keepalive"] == 3                    # the chunk arrays carry the filler rows

@@ -25,6 +25,8 @@ calib:
   rehearsal_s: 30         # 10 with --short
   preset_load: 0.5        # room for AI: prefer the largest preset with p50(R) <= preset_load * T
                           # (the guarantee conditions are (1+rho) C_1 <= T, (1+rho)(C_1+J_1) <= D)
+  rung_min_s: 1.0         # each rung is measured for at least this long (0.5 with --short)
+  rung_warm_s: 0.5        # free-running chunks discarded before a rung is measured
 tenants:
   matmul: {n: 2048, rungs: [16, 32, 64, 128, 256, 512, 1024, 2048]}
   mlp:    {d_in: 256, hidden: 512, d_out: 16, lr: 0.01, rungs: [64, 256, 1024, 4096]}
@@ -49,3 +51,7 @@ memory:
   min_free_gib: 2.2
 platform:
   nvidia_smi_exe: /mnt/c/Windows/System32/nvidia-smi.exe
+  keepalive:              # OPT-IN. A filler kernel keeps the GPU busy between slots so that a
+    enabled: false        # laptop GPU does not lower its clock. It changes the experiment: the
+    size: 512             # platform is then "GPU + filler load". Stated in every output.
+    min_interval_us: 0    # minimum time between two filler launches (0 = back to back)

@@ -54,6 +54,8 @@ class CalibCfg:
     chunk_reps: int = 2000
     rehearsal_s: float = 30
     preset_load: float = 0.5
+    rung_min_s: float = 1.0
+    rung_warm_s: float = 0.5
 
 
 @dataclass
@@ -164,8 +166,16 @@ class MemoryCfg:
 
 
 @dataclass
+class KeepaliveCfg:
+    enabled: bool = False
+    size: int = 512
+    min_interval_us: float = 0
+
+
+@dataclass
 class PlatformCfg:
     nvidia_smi_exe: str = "/mnt/c/Windows/System32/nvidia-smi.exe"
+    keepalive: KeepaliveCfg = field(default_factory=KeepaliveCfg)
 
 
 @dataclass
@@ -271,6 +281,10 @@ def validate(cfg: Config) -> None:
     # preset_load bounds the *typical* busy fraction of the period, p50(R) / T.
     if not _num(c.preset_load) or not 0 < c.preset_load <= 1.0:
         raise ConfigError(f"calib.preset_load must be in (0, 1], got {c.preset_load!r}")
+    for name in ("rung_min_s", "rung_warm_s"):
+        v = getattr(c, name)
+        if not _num(v) or v < 0 or not math.isfinite(v):
+            raise ConfigError(f"calib.{name} must be a non-negative number, got {v!r}")
     for tn in TENANT_NAMES:
         _check_rungs(getattr(cfg.tenants, tn).rungs, f"tenants.{tn}.rungs")
     m = cfg.modes
@@ -321,6 +335,15 @@ def validate(cfg: Config) -> None:
         v = getattr(cfg.memory, name)
         if not _num(v) or v <= 0:
             raise ConfigError(f"memory.{name} must be positive, got {v!r}")
+    ka = cfg.platform.keepalive
+    if not isinstance(ka.enabled, bool):
+        raise ConfigError(f"platform.keepalive.enabled must be true or false, got {ka.enabled!r}")
+    if not (isinstance(ka.size, int) and not isinstance(ka.size, bool) and 64 <= ka.size <= 2048):
+        raise ConfigError(f"platform.keepalive.size must be an int in [64, 2048], got {ka.size!r}")
+    if not _num(ka.min_interval_us) or ka.min_interval_us < 0 or not math.isfinite(
+            ka.min_interval_us):
+        raise ConfigError(f"platform.keepalive.min_interval_us must be a non-negative number, "
+                          f"got {ka.min_interval_us!r}")
 
 
 def default_yaml_text() -> str:

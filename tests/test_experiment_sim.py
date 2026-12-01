@@ -144,3 +144,27 @@ def test_fifo_refused_under_rt_throttling(monkeypatch):
     assert ex._fifo_refusal() is None
     monkeypatch.setenv("SLOTGUARD_NO_FIFO", "1")
     assert ex._fifo_refusal() is not None
+
+
+def test_block_files_carry_the_split_and_keepalive_fields(sim_run):
+    rd, _ = sim_run
+    meta = json.load(open(os.path.join(rd, "meta.json")))
+    for b in meta["blocks"]:
+        with np.load(os.path.join(rd, b["file"])) as f:
+            assert f["s_start_ns"].shape == f["s_done_lo_ns"].shape == f["s_release_ns"].shape
+            m = json.loads(str(f["meta_json"]))
+            fin = f["s_done_ns"] >= 0
+            if fin.any():
+                assert (f["s_done_lo_ns"][fin] <= f["s_done_ns"][fin]).all()
+                assert (f["s_done_lo_ns"][~fin] == -1).all()
+        assert m["keepalive"] == {"enabled": False}
+        assert m["clock_start"] is None and m["clock_end"] is None
+    with open(os.path.join(rd, "summary.csv")) as fh:
+        rows = {r["cond_id"]: r for r in csv.DictReader(fh)}
+    for col in ("g_p50", "g_first", "g_last", "det_unc_p99", "keepalive", "n_keepalive",
+                "n_ka_overrun", "clk_sm_start", "clk_sm_end"):
+        assert col in rows["alone"]
+    assert float(rows["alone"]["g_p50"]) > 0 and float(rows["alone"]["det_unc_p99"]) < 20
+    assert rows["alone"]["keepalive"] == "0" and rows["slotguard-b0"]["n_keepalive"] == "0"
+    calib = json.load(open(os.path.join(rd, "calib.json")))
+    assert calib["keepalive"] == {"enabled": False} and len(calib["w_p50_us"]) == 8

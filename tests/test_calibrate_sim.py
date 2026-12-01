@@ -227,3 +227,110 @@ def test_maximum_rule_still_available(cfg):
     calib = calibrate(make_session(c, "matmul", "sim"), short=True)
     assert calib["quantile"] == 100.0 and calib["eps_target"] == 1e-3
     assert calib["eps_c"] == 0.0 and all(calib["checks"].values())
+
+
+# ------------------------------------- GPU clock that follows the load (third laptop run)
+
+DVFS = (20000, 0.45, 50.0)          # 20 ms window, 45 % busy target, at most 50 x slower
+
+
+def _dvfs(spec, preset):
+    spec.dvfs = DVFS
+    return spec
+
+
+def _relaxed(cfg, ka: bool):
+    c = sim_config(cfg)
+    c.timing.period_us, c.timing.deadline_us, c.timing.tight_deadline_us = 1000, 3000, 1000
+    c.ran.preset = "M"
+    c.platform.keepalive.enabled = ka
+    return c
+
+
+def test_clock_model_gives_a_constant_busy_fraction_and_the_split_shows_it(cfg):
+    from slotguard.calibrate import measure_alone
+    s = make_session(sim_config(cfg), "matmul", "sim", sim_spec_fn=_dvfs)
+    s.use_preset("M")
+    for T in (500, 1000, 2000):
+        s.set_timing({"period_us": T, "deadline_us": 3 * T, "tight_deadline_us": T,
+                      "relaxed": False})
+        m = measure_alone(s, 2000)
+        sp = m["split"]
+        assert 0.40 * T <= m["p50_us"] <= 0.52 * T                # nominal is 130 to 160 us
+        assert 0.40 * T <= sp["g_p50"] <= 0.52 * T                # the GPU span moves with it
+        assert abs(sp["eg_p50"]) <= 8 and sp["u_p99"] <= 8        # the host side does not
+        assert m["clock_before"] is None and m["clock_after"] is None
+
+
+def test_keepalive_restores_the_service_time_under_the_clock_model(cfg, monkeypatch, capsys):
+    from slotguard import calibrate as cm
+    orig = cm.measure_filler
+    # virtual time starts cold: force the filler's warm prefix (the argument exists for this)
+    monkeypatch.setattr(cm, "measure_filler", lambda s, reps, **kw: orig(s, reps, warm_s=0.3))
+    off = calibrate(make_session(_relaxed(cfg, False), "matmul", "sim", sim_spec_fn=_dvfs),
+                    short=False)
+    capsys.readouterr()
+    on = calibrate(make_session(_relaxed(cfg, True), "matmul", "sim", sim_spec_fn=_dvfs),
+                   short=False)
+    out = capsys.readouterr().out
+    assert off["ran"]["presets"]["M"]["p50_us"] > 400               # 0.45 T
+    assert 130 <= on["ran"]["presets"]["M"]["p50_us"] <= 1.1 * 145  # back to nominal
+    ka = on["keepalive"]
+    assert set(ka) == {"enabled", "size", "min_interval_us", "w1_us", "l1_us", "w_hat_us",
+                       "l_hat_us", "per_slot", "eps_w"}
+    assert ka["enabled"] is True and ka["size"] == 512 and ka["per_slot"] > 0
+    assert ka["w_hat_us"] >= 1.25 * ka["w1_us"] and ka["l_hat_us"] >= 1.25 * ka["l1_us"]
+    assert "| keep-alive ON" in out and "keep-alive: filler matmul n = 512" in out
+    assert all(on["checks"].values())
+
+
+def test_keepalive_off_issues_no_filler(sim_calib, capsys):
+    s, c = sim_calib
+    assert c["keepalive"] == {"enabled": False} and s.keepalive is None
+    assert s.backend_for(False).spec.ka_service_us is None      # launch_ai(n_rungs) would raise
+    from slotguard.calibrate import print_calibration
+    print_calibration(c)
+    out = capsys.readouterr().out
+    assert "keep-alive" not in out and "W p50 us" in out
+    assert len(c["w_p50_us"]) == len(c["rungs"])
+
+
+def test_measure_rung_warm_prefix_and_minimum_duration(cfg, monkeypatch, capsys):
+    from slotguard import calibrate as cm
+    logs = []
+    real = cm.run_block
+
+    def spy(*a, **kw):
+        log = real(*a, **kw)
+        logs.append(log)
+        return log
+    monkeypatch.setattr(cm, "run_block", spy)
+    s = make_session(sim_config(cfg), "matmul", "sim")
+    m = cm.measure_rung(s, 0, 50, min_s=0.05, warm_s=0.01)
+    est = float(np.max(logs[0].c_done_ns - logs[0].c_issue_ns)) / 1000.0   # the pilot
+    assert m["n_warm"] == int(np.ceil(0.01e6 / est)) > 0
+    assert m["n"] >= 0.05e6 / est and m["n"] > 50                # min_s beats reps
+    assert logs[1].c_issue_ns.size == m["n_warm"] + m["n"]        # one block, warm part dropped
+    assert m["w_p50_us"] is not None and m["w_p50_us"] <= m["w1_us"]
+    m0 = cm.measure_rung(s, 0, 50)                                  # simulated default: 0, 0
+    assert m0["n_warm"] == 0 and m0["n"] == 50
+
+    def slow_small(spec, preset):
+        spec.ai_service_us[0] = (900.0, 950.0)                     # 16 rows slower than 64
+        return spec
+    monkeypatch.setattr(cm, "run_block", real)
+    c = sim_config(cfg)
+    c.ran.preset = "M"
+    calibrate(make_session(c, "matmul", "sim", sim_spec_fn=slow_small), short=False)
+    out = capsys.readouterr().out
+    assert "note: W_1 is not monotone in the rung size (16 > 32)" in out
+
+
+def test_chunk_log_full_during_calibration_is_blocking(cfg, monkeypatch):
+    from slotguard import calibrate as cm
+    from slotguard.errors import BlockingCheckFailed
+    monkeypatch.setattr(cm, "chunk_capacity_for", lambda *a: 5)     # the rehearsal's log
+    c = sim_config(cfg)
+    c.ran.preset = "M"
+    with pytest.raises(BlockingCheckFailed, match="chunk log full during calibration"):
+        calibrate(make_session(c, "matmul", "sim"), short=False)

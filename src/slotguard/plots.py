@@ -170,7 +170,8 @@ def plot_timeline(rd: _RunData, out):
             ax.broken_barh([(s, max(e - s, 1))], (1.1, 0.8), color=MODE_COLORS["alone"])
             ax.axvline(a["s_release_ns"][k] / 1e3, color=GRID, linewidth=0.8, zorder=0)
         ci, cd = a["c_issue_ns"] / 1e3, a["c_done_ns"] / 1e3
-        sel = (cd < 0) | (cd >= t_lo)
+        sel = a["c_rung"] != 0                    # keep-alive filler chunks are not AI work
+        sel &= (cd < 0) | (cd >= t_lo)
         sel &= ci <= t_hi
         for s, e in zip(ci[sel], cd[sel]):
             e = t_hi if e < 0 else e

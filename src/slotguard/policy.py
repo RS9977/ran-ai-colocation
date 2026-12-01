@@ -107,6 +107,14 @@ class Gated(_Base):
     def r_bound_ns(self) -> int:
         return self.c_hat + self.beta_ns + self.j_hat
 
+    def next_issue_ns(self, r_next: int, slot: int) -> int | None:
+        """The time at which this policy plans to issue later in the current period, or None.
+        Only the static reservation waits for a fixed offset; the dynamic rule issues as soon
+        as a rung fits, and its budget only shrinks while the period runs."""
+        if self.static and self.static_rung is not None and slot != self._static_slot:
+            return r_next - self.period + self.c_hat + self.j_hat
+        return None
+
     def decide(self, now: int, r_next: int, ran_idle: bool, slot: int) -> int | None:
         if not ran_idle:                                          # R1
             return None
@@ -190,3 +198,68 @@ class Gated(_Base):
                 self._clean = 0
                 if self.backoff_len > self.backoff_init:
                     self.backoff_len = max(self.backoff_init, self.backoff_len // 2)
+
+
+class KeepAlive(_Base):
+    """Opt-in keep-alive: issue a small filler kernel (index `ka_idx`) when the wrapped policy
+    issues nothing, so that a laptop GPU does not lower its clock in the idle part of the period.
+
+    The wrapped policy is always asked first, and a filler is not issued if it could still run
+    when the wrapped policy plans to issue later in the period (`next_issue_ns`, the static
+    reservation's offset), so the filler never takes an AI turn. Gated (the
+    default, the only setting reachable from the config) admits the filler under the rules of the
+    gated policy with beta = 0: RAN idle (R1), `now + W + guard <= r_next` (R3, never planned to
+    cross a release) and `now + L + cpu_guard <= r_next` (R4). `gated=False` ("free") ignores the
+    release and is a probe diagnostic only. Filler completions are not passed to the wrapped
+    policy (its adaptation judges AI chunks only)."""
+
+    def __init__(self, inner, ka_idx: int, *, w_ns: int, l_ns: int, guard_ns: int,
+                 cpu_guard_ns: int, min_interval_ns: int = 0, gated: bool = True) -> None:
+        self.inner = inner
+        self.ka_idx = int(ka_idx)
+        self.w_ns = int(w_ns)
+        self.l_ns = int(l_ns)
+        self.guard_ns = int(guard_ns)
+        self.cpu_guard_ns = int(cpu_guard_ns)
+        self.min_interval_ns = int(min_interval_ns)
+        self.gated = bool(gated)
+        self.depth = max(1, int(inner.depth))
+        self.last_wcet_ns = -1
+        self.last_planned_cross = False
+        self.last_issue = -(1 << 62)
+        self.n_keepalive = 0
+        self._next_issue = getattr(inner, "next_issue_ns", None)
+
+    @property
+    def n_backoff(self) -> int:
+        return int(getattr(self.inner, "n_backoff", 0))
+
+    def decide(self, now: int, r_next: int, ran_idle: bool, slot: int) -> int | None:
+        inner = self.inner
+        c = inner.decide(now, r_next, ran_idle, slot)
+        if c is not None:
+            self.last_wcet_ns = inner.last_wcet_ns
+            self.last_planned_cross = inner.last_planned_cross
+            return c
+        if not ran_idle:                                          # R1
+            return None
+        if now - self.last_issue < self.min_interval_ns:
+            return None
+        if self.gated and (now + self.w_ns + self.guard_ns > r_next          # R3, beta = 0
+                           or now + self.l_ns + self.cpu_guard_ns > r_next):  # R4
+            return None
+        nxt = self._next_issue(r_next, slot) if self._next_issue is not None else None
+        if nxt is not None and now + self.w_ns + self.guard_ns > nxt:
+            return None              # would still run when the wrapped policy wants its turn
+        self.last_wcet_ns = self.w_ns if self.gated else -1
+        self.last_planned_cross = False
+        self.last_issue = now
+        self.n_keepalive += 1
+        return self.ka_idx
+
+    def on_chunk_done(self, rung_idx: int, dur_ns: int, planned_cross: bool) -> None:
+        if rung_idx != self.ka_idx:
+            self.inner.on_chunk_done(rung_idx, dur_ns, planned_cross)
+
+    def on_slot_done(self, slot: int, x_ns: int, j_ns: int, r_ns: int, overlapped_ai: bool) -> None:
+        self.inner.on_slot_done(slot, x_ns, j_ns, r_ns, overlapped_ai)

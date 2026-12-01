@@ -19,6 +19,12 @@ def _add_backend(p):
     p.add_argument("--backend", choices=BACKENDS, default="torch", help=argparse.SUPPRESS)
 
 
+def _add_keepalive(p):
+    p.add_argument("--keepalive", action="store_true",
+                   help="opt-in: keep the GPU busy between slots with a filler kernel (changes "
+                        "the experiment; stated in every output)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="slotguard", description="Bounded-blocking admission of AI "
                                  "work next to a periodic hard-deadline GPU workload.")
@@ -31,7 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="show full tracebacks")
 
     p = sub.add_parser("probe", parents=[common],
-                       help="capability and timing checks P1 to P9")
+                       help="capability and timing checks P1 to P10")
+    p.add_argument("--config")
     p.add_argument("--out", default="capabilities.json")
     p.add_argument("--greenctx", action="store_true", help="also run the green-context probe (P9)")
     p.add_argument("--dry-run", action="store_true")
@@ -44,6 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--short", action="store_true")
     p.add_argument("--out", default="calib.json")
     p.add_argument("--dry-run", action="store_true")
+    _add_keepalive(p)
     _add_backend(p)
     p.set_defaults(func=cmd_calibrate)
 
@@ -52,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config")
     p.add_argument("--out", default="runs")
     p.add_argument("--dry-run", action="store_true")
+    _add_keepalive(p)
     _add_backend(p)
     p.set_defaults(func=cmd_demo)
 
@@ -67,6 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--calib")
     p.add_argument("--out", default="runs")
     p.add_argument("--dry-run", action="store_true")
+    _add_keepalive(p)
     _add_backend(p)
     p.set_defaults(func=cmd_run)
 
@@ -99,6 +109,15 @@ def _nominal_calib(cfg) -> dict:
             "w_hat_us": [1.0] * len(rungs), "timing": {"period_us": t.period_us}}
 
 
+def _keepalive_line(cfg, src: str = "") -> str:
+    return f"keep-alive: {'ON' if cfg.platform.keepalive.enabled else 'OFF'}{src}"
+
+
+def _apply_keepalive(cfg, a) -> None:
+    if getattr(a, "keepalive", False):
+        cfg.platform.keepalive.enabled = True
+
+
 def _print_plan(cfg, tenant, *, demo, modes=None, reps=None, no_soak=False, soak_min=None,
                 soak_bmax=False, calib_path=None, short=False):
     import yaml
@@ -106,6 +125,7 @@ def _print_plan(cfg, tenant, *, demo, modes=None, reps=None, no_soak=False, soak
     from .experiment import block_plan, condition_matrix, estimate_wall_time, load_calib
     print("resolved config:")
     print(yaml.safe_dump(cfg.to_dict(), sort_keys=False, default_flow_style=None).rstrip())
+    print(_keepalive_line(cfg, " (from the calibration file)" if calib_path else ""))
     if calib_path:
         calib, src = load_calib(calib_path), f"from {calib_path}"
     else:
@@ -154,14 +174,16 @@ def cmd_probe(a) -> int:
         raise GpuUnavailable(f"PyTorch is not installed ({e}). Install a CUDA build of PyTorch "
                              f"on the GPU machine. You can still run: pytest -m \"not gpu\"; "
                              f"slotguard sim.") from None
-    return run_probe(a.out, a.greenctx, a.dry_run)
+    return run_probe(a.out, a.greenctx, a.dry_run, config=a.config)
 
 
 def cmd_calibrate(a) -> int:
     cfg = load_config(a.config)
+    _apply_keepalive(cfg, a)
     if a.dry_run:
         import yaml
         print(yaml.safe_dump(cfg.to_dict(), sort_keys=False, default_flow_style=None).rstrip())
+        print(_keepalive_line(cfg))
         presets = list(RAN_PRESETS) if cfg.ran.preset == "auto" else [cfg.ran.preset]
         c = cfg.calib
         slots, reps, reh = (20000, 500, 10) if a.short else (c.ran_slots, c.chunk_reps,
@@ -182,6 +204,7 @@ def cmd_calibrate(a) -> int:
 
 def cmd_demo(a) -> int:
     cfg = load_config(a.config)
+    _apply_keepalive(cfg, a)
     cfg.timing.block_s = 10
     if a.dry_run:
         _print_plan(cfg, "matmul", demo=True, short=True)
@@ -201,6 +224,19 @@ def cmd_run(a) -> int:
         bad = [m for m in a.modes if m not in known]
         if bad:
             raise BadInput(f"unknown mode(s) {bad}; known: {sorted(known)}")
+    _apply_keepalive(cfg, a)
+    if a.calib:
+        # a run uses the keep-alive setting of its calibration (a file without the key: off)
+        from .experiment import load_calib
+        ka = load_calib(a.calib).get("keepalive") or {"enabled": False}
+        if a.keepalive and not ka.get("enabled"):
+            raise BadInput(f"--keepalive given but {a.calib} was calibrated without keep-alive: "
+                           f"recalibrate with --keepalive")
+        k = cfg.platform.keepalive
+        k.enabled = bool(ka.get("enabled"))
+        if k.enabled:
+            k.size = int(ka.get("size", k.size))
+            k.min_interval_us = ka.get("min_interval_us", k.min_interval_us)
     if a.dry_run:
         _print_plan(cfg, a.tenant, demo=False, modes=a.modes, reps=a.reps, no_soak=a.no_soak,
                     soak_min=a.soak_min, soak_bmax=a.soak_bmax, calib_path=a.calib)

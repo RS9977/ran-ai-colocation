@@ -1,6 +1,7 @@
 import os
 import shutil
 
+import numpy as np
 import pytest
 
 from slotguard.cli import build_parser, main
@@ -15,6 +16,9 @@ from slotguard.cli import build_parser, main
     ["analyze", "a", "b", "--out", "d"], ["plot", "a", "--out", "d"], ["sim", "--out", "r"],
     ["--debug", "calibrate", "--backend", "sim"],
     ["calibrate", "--backend", "sim", "--debug"], ["probe", "--debug", "--dry-run"],
+    ["probe", "--config", "c.yaml", "--dry-run"],
+    ["calibrate", "--keepalive", "--backend", "sim"], ["demo", "--keepalive", "--dry-run"],
+    ["run", "--tenant", "matmul", "--keepalive", "--calib", "c.json", "--dry-run"],
 ])
 def test_parses(argv):
     a = build_parser().parse_args(argv)
@@ -41,13 +45,14 @@ def test_dry_runs(tmp_path, monkeypatch, capsys):
     assert main(["probe", "--dry-run", "--out", "caps.json"]) == 0
     out = capsys.readouterr().out
     lines = [ln for ln in out.splitlines() if ln[:1] == "P" and ln[1:2].isdigit()]
-    assert len(lines) == 9 and "RESULT: OK" in out
-    assert sum("SKIP (no CUDA device)" in ln for ln in lines) == 6
+    assert len(lines) == 10 and "RESULT: OK" in out
+    assert sum("SKIP (no CUDA device)" in ln for ln in lines) == 7
     import json
     caps = json.load(open("caps.json"))
-    assert caps["schema"] == 1 and set(caps["checks"]) == {f"P{i}" for i in range(1, 10)}
+    assert caps["schema"] == 1 and set(caps["checks"]) == {f"P{i}" for i in range(1, 11)}
     assert set(caps["decisions"]) == {"flush", "relax_timing", "substitute_stages",
-                                      "prio_levels", "greenctx"}
+                                      "prio_levels", "greenctx", "keepalive"}
+    assert caps["decisions"]["keepalive"] == "not evaluated"
     for c in caps["checks"].values():
         assert c["status"] in ("PASS", "WARN", "FAIL", "SKIP", "ERROR")
     assert main(["calibrate", "--dry-run"]) == 0
@@ -106,3 +111,42 @@ def test_analyze_and_plot_on_copy_of_sim(tmp_path, capsys):
     assert (rd / "summary.csv").exists() and (tmp_path / "comb" / "claims.json").exists()
     assert main(["plot", str(rd)]) == 0
     assert len(list((rd / "plots").glob("*.png"))) == 5
+
+
+def test_keepalive_on_the_simulated_backend(tmp_path, monkeypatch, capsys):
+    import json
+    monkeypatch.chdir(tmp_path)
+    assert main(["calibrate", "--dry-run", "--keepalive"]) == 0
+    assert "keep-alive: ON" in capsys.readouterr().out
+    assert main(["calibrate", "--dry-run"]) == 0
+    assert "keep-alive: OFF" in capsys.readouterr().out
+    assert main(["calibrate", "--tenant", "matmul", "--backend", "sim", "--out", "c0.json"]) == 0
+    out = capsys.readouterr().out
+    assert "keep-alive" not in out and json.load(open("c0.json"))["keepalive"] == {
+        "enabled": False}
+    assert main(["calibrate", "--tenant", "matmul", "--backend", "sim", "--keepalive", "--out",
+                 "c1.json"]) == 0
+    out = capsys.readouterr().out
+    assert "| keep-alive ON" in out and "keep-alive: filler matmul n = 512" in out
+    assert json.load(open("c1.json"))["keepalive"]["enabled"] is True
+    # a run takes the keep-alive setting of its calibration file
+    run = ["run", "--tenant", "matmul", "--backend", "sim", "--modes", "slotguard", "--reps", "1",
+           "--no-soak", "--out", "runs"]
+    assert main(run + ["--calib", "c1.json"]) == 0
+    out = capsys.readouterr().out
+    assert "keep-alive: ON (from the calibration file)" in out
+    assert "with a keep-alive filler load between slots" in out
+    rd = next((tmp_path / "runs").iterdir())
+    blocks = [json.loads(str(np.load(f)["meta_json"])) for f in (rd / "blocks").glob("*.npz")]
+    assert blocks and all(m["keepalive"]["enabled"] for m in blocks)
+    assert main(run + ["--calib", "c1.json", "--dry-run"]) == 0
+    assert "keep-alive: ON (from the calibration file)" in capsys.readouterr().out
+    assert main(run + ["--calib", "c0.json", "--keepalive"]) == 4
+    assert "recalibrate with --keepalive" in capsys.readouterr().err
+
+
+def test_demo_keepalive_on_the_simulated_backend(tmp_path, capsys):
+    assert main(["demo", "--keepalive", "--backend", "sim", "--out", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "| keep-alive ON" in out and "\nkeep-alive: ON\n" in out
+    assert "claim C: PASS" in out and "keep-alive filler load" in out

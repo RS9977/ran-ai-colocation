@@ -19,6 +19,7 @@ class Backend(Protocol):
     def launch_ran(self, level: int) -> int: ...
     def launch_ai(self, rung_idx: int) -> int: ...
     def done(self, h: int) -> bool: ...
+    def started(self, h: int) -> bool: ...     # optional: the stream has reached slot h
     def gpu_span_us(self, h: int) -> float: ...
     def drain(self) -> None: ...
 
@@ -35,6 +36,8 @@ class BlockLog:
     s_cpu_stall: np.ndarray
     s_dropped: np.ndarray
     s_warmup: np.ndarray
+    s_start_ns: np.ndarray        # first poll that saw the slot's start event complete; -1 = none
+    s_done_lo_ns: np.ndarray      # lower bound of the completion time; -1 = not finished
     c_rung_idx: np.ndarray        # rung *index*; the block writer converts to values
     c_issue_ns: np.ndarray
     c_launch_done_ns: np.ndarray
@@ -92,6 +95,8 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
     s_drop = np.zeros(ns, np.int8)
     s_warm = np.zeros(ns, np.int8)
     s_warm[:min(warmup_slots, ns)] = 1
+    s_start = np.full(ns, -1, np.int64)       # np.full writes every element: pre-touched
+    s_dlo = np.full(ns, -1, np.int64)
     c_idx = np.zeros(cap, np.int32)
     c_issue = np.zeros(cap, np.int64)
     c_ld = np.zeros(cap, np.int64)
@@ -109,6 +114,7 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
 
     now_f = clock.now
     done = backend.done
+    started = getattr(backend, "started", None)
     span = backend.gpu_span_us
     l_ran = backend.launch_ran
     l_ai = backend.launch_ai
@@ -137,6 +143,9 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
     r_last = t0 + (n_slots - 1) * period_ns
     safety = 8 * max(period_ns, 5_000_000)
     ran_free = 0                  # detection time of the last completed slot
+    head_seen = False             # start of the head slot of the RAN queue already logged
+    nd = 0                        # loop-top time of the last poll that found the head not done
+    lo_prev = 0                   # completion lower bound of the previous slot
     last = now_f()
 
     while True:
@@ -153,7 +162,35 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
                     s_stall[j] = 1
         hist[min(gap.bit_length(), 47)] += 1
         last = now
-        # 1. release
+        # 1. RAN start and completions (one stream is FIFO: only the head can complete). Polled
+        # before the release, so that a release never sees a queue that is already stale.
+        if ran_h:
+            if not head_seen and started is not None and started(ran_h[0]):
+                s_start[ran_k[0]] = now_f() - t0
+                head_seen = True
+            while ran_h:
+                if not done(ran_h[0]):
+                    nd = now              # loop-top time: this poll happened after it
+                    break
+                t = now_f()
+                h = ran_h.popleft()
+                j = ran_k.popleft()
+                sd = ran_sd.popleft()
+                lo = nd if nd > sd else sd
+                if lo < lo_prev:
+                    lo = lo_prev
+                s_dlo[j] = lo - t0
+                lo_prev = lo
+                nd = 0
+                head_seen = False
+                r_j = t0 + j * period_ns
+                s_done[j] = t - t0
+                s_span[j] = span(h)
+                # service time: a slot launched behind a running one starts when that one ends
+                on_slot(j, t - (sd if sd > ran_free else ran_free), sd - r_j, t - r_j,
+                        ran_ao.popleft())
+                ran_free = t
+        # 2. release
         if k < n_slots and now >= r_next:
             if ns:
                 if len(ran_h) >= max_backlog:
@@ -175,19 +212,6 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
             r_next += period_ns
             last = now_f()
             continue
-        # 2. RAN completions (one stream is FIFO: only the head can complete)
-        while ran_h and done(ran_h[0]):
-            t = now_f()
-            h = ran_h.popleft()
-            j = ran_k.popleft()
-            sd = ran_sd.popleft()
-            r_j = t0 + j * period_ns
-            s_done[j] = t - t0
-            s_span[j] = span(h)
-            # service time: a slot launched behind a running one starts when that one ends
-            on_slot(j, t - (sd if sd > ran_free else ran_free), sd - r_j, t - r_j,
-                    ran_ao.popleft())
-            ran_free = t
         # 3. AI completions
         while ai_h and done(ai_h[0]):
             t = now_f()
@@ -239,10 +263,14 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
     if ns:
         for j in ran_k:
             s_done[j] = -1
+            s_start[j] = -1
+            s_dlo[j] = -1
         d = s_drop == 1
         s_done[d] = -1
         s_sub0[d] = -1
         s_sub1[d] = -1
+        s_start[d] = -1
+        s_dlo[d] = -1
         s_span[s_done < 0] = np.nan
     n = n_issued
     wcet_ns = c_wcet[:n]
@@ -250,7 +278,7 @@ def run_block(backend, clock, policy, *, n_slots: int, period_ns: int,
     return BlockLog(
         s_level=s_level, s_release_ns=s_rel, s_submit_start_ns=s_sub0, s_submit_done_ns=s_sub1,
         s_done_ns=s_done, s_gpu_span_us=s_span, s_ai_out=s_aio, s_cpu_stall=s_stall,
-        s_dropped=s_drop, s_warmup=s_warm,
+        s_dropped=s_drop, s_warmup=s_warm, s_start_ns=s_start, s_done_lo_ns=s_dlo,
         c_rung_idx=c_idx[:n].copy(), c_issue_ns=c_issue[:n].copy(),
         c_launch_done_ns=c_ld[:n].copy(),
         c_done_ns=c_done[:n].copy(), c_wcet_us=wcet_us, c_next_release_ns=c_next[:n].copy(),

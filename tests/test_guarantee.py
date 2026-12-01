@@ -185,3 +185,72 @@ def test_static_bound_and_dynamic_beats_static_under_variable_load(cfg):
     stU = run(sp, gated(sp, 0, static=True))
     R, _, _ = resp(stU)
     assert R.max() <= c + j
+
+
+# ------------------------------------------------------------------ keep-alive (opt-in)
+
+def _with_filler(sp, svc=(70, 80)):
+    # one AI rung of 380 to 400 us: it never fits the gap at beta = 0 (as on the laptop, where
+    # no rung fits), so the filler gets the idle part of the period; at beta > 0 both run
+    sp.ai_service_us = [(380, 400)]
+    sp.ka_service_us = svc
+    return sp
+
+
+def _ka(sp, inner, slow_factor=1.0):
+    from slotguard.policy import KeepAlive
+    hi = sp.ka_service_us[1] / slow_factor
+    w = int((sp.ka_launch_us[1] + hi) * US) + SLACK
+    return KeepAlive(inner, len(sp.ai_service_us), w_ns=w,
+                     l_ns=int(sp.ka_launch_us[1] * US) + 2 * US, guard_ns=20 * US,
+                     cpu_guard_ns=10 * US)
+
+
+@pytest.mark.parametrize("discipline", ["fifo", "prio"])
+@pytest.mark.parametrize("beta_us", [0, 200])
+def test_keepalive_gated_keeps_the_bound(cfg, discipline, beta_us):
+    sp = _with_filler(default_spec("matmul", cfg, discipline=discipline, seed=9))
+    c, j, _, _ = bounds(sp)
+    inner = gated(sp, beta_us * US)
+    pol = _ka(sp, inner)
+    log = run(sp, pol, n=400)
+    ka = log.c_rung_idx == len(sp.ai_service_us)
+    assert ka.sum() > 50 and pol.n_keepalive == ka.sum()
+    if beta_us:
+        assert (~ka).sum() > 10                         # AI chunks ran as well
+    assert (log.c_planned_cross[ka] == 0).all()        # a filler is never planned to cross
+    audit(log, c, j)                                    # includes the filler's own bound
+    R, _, _ = resp(log)
+    assert R.max() <= c + inner.beta_ns + j
+    assert log.s_dropped.sum() == 0
+
+
+def test_slow_filler_is_audited_apart_from_ai_chunks(cfg):
+    sp = _with_filler(default_spec("matmul", cfg, discipline="prio", seed=10), (150, 160))
+    pol = _ka(sp, gated(sp, 200 * US), slow_factor=2.0)   # bound computed for an 80 us filler
+    log = run(sp, pol, n=400)
+    ka = log.c_rung_idx == len(sp.ai_service_us)
+    assert ka.sum() > 0 and (~ka).sum() > 0
+    block = _meta_block(log, None, None, None)
+    rungs = [256]
+    block.arrays["c_rung"] = np.asarray(rungs + [0], np.int32)[log.c_rung_idx]
+    block.meta.update(rungs=rungs, work_units=[3.0], warmup_slots=0, n_slots_total=400)
+    row = summarize_block(block, {})
+    assert row["n_ka_overrun"] > 0 and row["n_overrun"] == 0
+    assert row["n_keepalive"] == int(ka.sum()) and row["n_chunks"] == int((~ka).sum())
+    done = (log.c_done_ns >= 0) & (log.c_done_ns <= 400 * T) & ~ka
+    assert row["ai_work_per_s"] == pytest.approx(3.0 * done.sum() / (400 * T / 1e9))
+
+
+def test_keepalive_does_not_take_the_static_reservation_turn(cfg):
+    sp = default_spec("matmul", cfg, discipline="prio", seed=5)
+    sp.ka_service_us = (20, 25)          # short enough to fit after the static chunk
+    c, j, _, _ = bounds(sp)
+    plain = run(sp, gated(sp, 0, static=True))
+    pol = _ka(sp, gated(sp, 0, static=True))
+    log = run(sp, pol)
+    ka = log.c_rung_idx == len(sp.ai_service_us)
+    assert ka.sum() > 50
+    assert (~ka).sum() == plain.c_issue_ns.size > 150         # one static chunk per slot
+    R, _, _ = resp(log)
+    assert R.max() <= c + j

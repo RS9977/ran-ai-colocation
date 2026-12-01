@@ -22,7 +22,7 @@ from .calibrate import ENV_CHECKLIST, calibrate, make_gated
 from .config import Config, resolve_betas, resolve_rungs
 from .dispatcher import chunk_capacity_for, levels_for, run_block
 from .errors import BadInput
-from .policy import FreeRun, NoAI
+from .policy import FreeRun, KeepAlive, NoAI
 
 
 # ----------------------------------------------------------------------------- environment probes
@@ -42,6 +42,9 @@ class EnvProbe:
 
     def device(self) -> dict:
         return {}
+
+    def clock_state(self) -> dict | None:
+        return None
 
 
 def child_env() -> dict:
@@ -103,13 +106,18 @@ class TorchEnv(EnvProbe):
     def before_block(self) -> dict:
         import torch
         torch.cuda.reset_peak_memory_stats()
-        return {"temp_start": gpu_temperature()}
+        return {"temp_start": gpu_temperature(), "clock_start": self.clock_state()}
 
     def after_block(self) -> dict:
         import torch
         torch.cuda.synchronize()
         return {"temp_end": gpu_temperature(),
-                "mem_peak_mb": torch.cuda.max_memory_reserved() / 2 ** 20}
+                "mem_peak_mb": torch.cuda.max_memory_reserved() / 2 ** 20,
+                "clock_end": self.clock_state()}
+
+    def clock_state(self) -> dict | None:
+        from .clockstate import read
+        return read(self.cfg.platform.nvidia_smi_exe)
 
     def gpu_clients(self) -> dict:
         return windows_gpu_clients(self.cfg.platform.nvidia_smi_exe)
@@ -229,12 +237,31 @@ class Session:
     preset_info: Callable[[], dict] = dict
     slowed_backend: Callable[[], Any] | None = None
     streams_info: dict = field(default_factory=dict)
+    keepalive: dict | None = None    # {"idx", "size", "min_interval_us"} when keep-alive is on
 
     def set_timing(self, timing: dict) -> None:
         self.timing = dict(timing)
 
+    def with_keepalive(self, policy, w_us: float, l_us: float, gated: bool = True):
+        """`policy` wrapped by the keep-alive filler (unchanged when keep-alive is off)."""
+        if not self.keepalive:
+            return policy
+        sg = self.cfg.modes.slotguard
+        return KeepAlive(policy, self.keepalive["idx"], w_ns=int(round(w_us * 1000)),
+                         l_ns=int(round(l_us * 1000)), guard_ns=int(round(sg.guard_us * 1000)),
+                         cpu_guard_ns=int(round(sg.cpu_guard_us * 1000)),
+                         min_interval_ns=int(round(self.keepalive["min_interval_us"] * 1000)),
+                         gated=gated)
+
     def region(self):
         return timed_region(self.cfg, realtime=self.kind == "torch")
+
+
+def _keepalive_info(cfg, n_rungs: int) -> dict | None:
+    ka = cfg.platform.keepalive
+    if not ka.enabled:
+        return None
+    return {"idx": int(n_rungs), "size": int(ka.size), "min_interval_us": float(ka.min_interval_us)}
 
 
 def _timing_from_cfg(cfg) -> dict:
@@ -270,9 +297,11 @@ def _sim_session(cfg, tenant_name, sim_spec_fn) -> Session:
             cache[key] = SimBackend(clock, spec(prio, state["preset"]))
         return cache[key]
 
-    sess = Session(cfg=cfg, kind="sim", clock=clock, tenant=sim_tenant(tenant_name, cfg),
+    tenant = sim_tenant(tenant_name, cfg)
+    sess = Session(cfg=cfg, kind="sim", clock=clock, tenant=tenant,
                    backend_for=backend_for, env=EnvProbe(), simulated=True,
-                   timing=_timing_from_cfg(cfg), preset="M")
+                   timing=_timing_from_cfg(cfg), preset="M",
+                   keepalive=_keepalive_info(cfg, len(tenant.rungs)))
 
     def use_preset(p):
         state["preset"] = p
@@ -301,7 +330,7 @@ def _torch_session(cfg, tenant_name, kind) -> Session:
                              f"slotguard sim.") from None
     from .clock import PerfClock
     from .ran import build_ran
-    from .tenants import Slowed, build_tenant
+    from .tenants import Filler, Slowed, build_tenant
     cpu = kind == "cpu"
     if not cpu:
         bt.require_cuda()
@@ -310,17 +339,21 @@ def _torch_session(cfg, tenant_name, kind) -> Session:
     dev = "cpu" if cpu else "cuda"
     tenant = bt.guarded_build(lambda: build_tenant(tenant_name, cfg, device=dev, capture=not cpu),
                               f"tenant {tenant_name}", cfg, cpu)
+    filler = None
+    if cfg.platform.keepalive.enabled:      # one filler per session, shared by every backend
+        filler = bt.guarded_build(lambda: Filler(cfg.platform.keepalive.size, device=dev,
+                                                 seed=cfg.seed), "keep-alive filler", cfg, cpu)
     state: dict = {"ran": None, "cache": {}, "streams": {}}
     depth = max(cfg.modes.naive.depth, cfg.modes.prio.depth, 2)
 
     def make_backend(prio: bool, ten):
         if cpu:
-            return bt.EagerCpuBackend(state["ran"], ten)
+            return bt.EagerCpuBackend(state["ran"], ten, filler=filler)
         if prio not in state["streams"]:   # one stream pair per priority setting per session
             state["streams"][prio] = bt.make_streams(cfg.ran.priority if prio else 0, 0)
         b = bt.TorchBackend(state["ran"], ten, ran_priority=cfg.ran.priority if prio else 0,
                             ai_priority=0, max_backlog=cfg.timing.max_backlog, depth=depth,
-                            streams=state["streams"][prio])
+                            streams=state["streams"][prio], filler=filler)
         b.warm_up()
         sess.streams_info["prio" if prio else "flat"] = b.streams_info
         return b
@@ -349,7 +382,8 @@ def _torch_session(cfg, tenant_name, kind) -> Session:
 
     sess = Session(cfg=cfg, kind=kind, clock=PerfClock(), tenant=tenant, backend_for=backend_for,
                    env=EnvProbe() if cpu else TorchEnv(cfg), simulated=False,
-                   timing=_timing_from_cfg(cfg))
+                   timing=_timing_from_cfg(cfg),
+                   keepalive=_keepalive_info(cfg, len(tenant.rungs)))
     sess.use_preset = use_preset
     sess.preset_info = preset_info
     sess.slowed_backend = lambda: make_backend(True, Slowed(tenant, from_chunk=200))
@@ -488,6 +522,8 @@ def estimate_wall_time(plan, cfg) -> float:
 # ----------------------------------------------------------------------------- one block
 
 def _policy_for(cond: Condition, cfg, calib, n_rungs: int):
+    """The mode's policy (without keep-alive; `run_block_condition` wraps it when the
+    calibration used keep-alive)."""
     top = n_rungs - 1
     m = cond.mode
     if m in ("alone", "naive_xproc"):
@@ -529,12 +565,13 @@ def _empty_arrays() -> dict:
 
 
 def _log_arrays(log, rungs) -> dict:
-    rv = np.asarray(rungs, dtype=np.int32)
+    rv = np.asarray(list(rungs) + [0], dtype=np.int32)    # index len(rungs) = keep-alive filler
     return {"s_level": log.s_level, "s_release_ns": log.s_release_ns,
             "s_submit_start_ns": log.s_submit_start_ns, "s_submit_done_ns": log.s_submit_done_ns,
             "s_done_ns": log.s_done_ns, "s_gpu_span_us": log.s_gpu_span_us.astype(np.float32),
             "s_ai_out": log.s_ai_out, "s_cpu_stall": log.s_cpu_stall, "s_dropped": log.s_dropped,
-            "s_warmup": log.s_warmup,
+            "s_warmup": log.s_warmup, "s_start_ns": log.s_start_ns,
+            "s_done_lo_ns": log.s_done_lo_ns,
             "c_rung": rv[log.c_rung_idx] if log.c_rung_idx.size else np.zeros(0, np.int32),
             "c_issue_ns": log.c_issue_ns, "c_launch_done_ns": log.c_launch_done_ns,
             "c_done_ns": log.c_done_ns, "c_wcet_us": log.c_wcet_us.astype(np.float32),
@@ -570,7 +607,10 @@ def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, b
         "mem_peak_mb": None, "valid": False, "invalid_reason": None, "verify": None,
         "completed": False, "chunk_log_full": False, "xproc": None,
         "n_slots_total": n_slots, "warmup_slots": warm,
+        "keepalive": calib.get("keepalive") or {"enabled": False}, "clock_start": None,
+        "clock_end": None,
     }
+    ka = meta["keepalive"] if meta["keepalive"].get("enabled") else None
     path = os.path.join(out_dir, file or f"{cond.cond_id}_rep{rep}.npz")
     arrays = _empty_arrays()
     child = None
@@ -579,13 +619,17 @@ def run_block_condition(session, calib, cond, rep, out_dir, *, seconds, order, b
             session.env.between_blocks()
         meta.update(session.env.before_block())
         policy = _policy_for(cond, cfg, calib, len(rungs))
+        if ka:
+            if not session.keepalive:
+                raise BadInput("the calibration used keep-alive but this session has no filler")
+            policy = session.with_keepalive(policy, ka["w_hat_us"], ka["l_hat_us"])
         if cond.mode == "slotguard_auto":
             backend = session.slowed_backend()
         else:
             backend = session.backend_for(cond.use_prio)
         if cond.mode == "naive_xproc":
             child = start_xproc(cfg, xproc_cfg_path, "cpu" if session.kind == "cpu" else "cuda")
-        min_w = min(calib.get("w_hat_us") or [1.0])
+        min_w = min((calib.get("w_hat_us") or [1.0]) + ([ka["w_hat_us"]] if ka else []))
         cap = chunk_capacity_for(n_slots, n_slots * period_ns, int(min_w * 1000))
         levels = levels_for(cond.pattern, n_slots)
         with session.region():
@@ -730,6 +774,15 @@ def load_calib(path: str) -> dict:
     return calib
 
 
+def check_keepalive(session, calib) -> None:
+    """A run uses the keep-alive setting of its calibration."""
+    on = bool((calib.get("keepalive") or {}).get("enabled"))
+    if on != bool(session.keepalive):
+        raise BadInput(f"keep-alive is {'ON' if on else 'OFF'} in the calibration but "
+                       f"{'ON' if session.keepalive else 'OFF'} in this session: recalibrate "
+                       f"with the same setting")
+
+
 def run_session(session, *, out_root, demo=False, modes=None, reps=None, no_soak=False,
                 soak_min=None, soak_bmax=False, calib_path=None, config_path=None,
                 argv=None) -> str:
@@ -752,6 +805,7 @@ def run_session(session, *, out_root, demo=False, modes=None, reps=None, no_soak
             session.use_preset(want)
     else:
         calib = calibrate(session, short=demo)
+    check_keepalive(session, calib)
     session.set_timing(calib["timing"])
     _write_json(os.path.join(run_dir, "calib.json"), calib)
     conds = condition_matrix(cfg, calib, tenant, demo=demo, modes=modes, sim=session.simulated)
@@ -773,6 +827,8 @@ def run_session(session, *, out_root, demo=False, modes=None, reps=None, no_soak
             "started": started, "finished": None, "argv": argv or sys.argv,
             "streams": session.streams_info, "interrupted": False}
     _write_json(os.path.join(run_dir, "meta.json"), meta)
+    print(f"keep-alive: {'ON' if (calib.get('keepalive') or {}).get('enabled') else 'OFF'}"
+          + (" (from the calibration file)" if calib_path else ""))
     print(f"run {run_id}: {len(plan)} blocks, about "
           f"{estimate_wall_time(plan, cfg) / 60:.1f} min" + (" of virtual time" if
                                                              session.simulated else ""))

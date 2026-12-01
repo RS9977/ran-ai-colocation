@@ -1,8 +1,9 @@
-"""`slotguard probe`: capability and timing checks P1 to P9. Each output line is self-contained."""
+"""`slotguard probe`: capability and timing checks P1 to P10. Each output line is self-contained."""
 
 from __future__ import annotations
 
 import json
+import math
 import platform
 import subprocess
 import sys
@@ -24,6 +25,10 @@ class CheckResult:
     summary: str
     action: str = ""
     data: dict = field(default_factory=dict)
+
+
+def _f(v, f="{:.1f}") -> str:
+    return "n/a" if v is None else f.format(v)
 
 
 def _pcts(ns: np.ndarray) -> tuple[float, float]:
@@ -342,6 +347,7 @@ def p7_pacing(cfg, slots: dict) -> CheckResult:
             J = ((log.s_submit_done_ns - log.s_release_ns) / 1000.0)[ms & (log.s_dropped == 0)]
             xg = xg_values(log.s_done_ns, log.s_submit_start_ns, X,
                            log.s_gpu_span_us.astype(np.float64), ms)
+            sp = m["split"]
             m.update(misses=int((R[ms] > D).sum()), n_slots=int(ms.sum()),
                      resp_p50_us=float(np.median(R[ms])), stalls=int(log.n_stalls),
                      jitter_us=[float(np.percentile(J, q)) for q in (50, 99.9)] if J.size else [],
@@ -362,8 +368,9 @@ def p7_pacing(cfg, slots: dict) -> CheckResult:
                 f"above C_1 {m['eps_c']:.1e}, launched behind a running slot {m['n_queued']}, "
                 f"misses at D {m['misses']}/{m['n_slots']}, dropped {m['n_dropped']}, jitter "
                 f"p50/p99.9 {'/'.join(f'{v:.1f}' for v in m['jitter_us'])} us, X - G "
-                f"p50/p99 {'/'.join(f'{v:.1f}' for v in m['xg_us'])} us, stalls "
-                f"{m['stalls']}")
+                f"p50/p99 {'/'.join(f'{v:.1f}' for v in m['xg_us'])} us, GPU span p50 first/last "
+                f"s {_f(sp.get('g_first'))}/{_f(sp.get('g_last'))} us, detection uncertainty p99 "
+                f"{_f(sp.get('u_p99'))} us, stalls {m['stalls']}")
             if not m["qualifies"]:
                 break
         choice = select_preset(measured, T, D, load, c.rho)
@@ -375,11 +382,12 @@ def p7_pacing(cfg, slots: dict) -> CheckResult:
     data = {"scans": scans, "preset": choice, "relaxed": relaxed, "preset_load": load,
             "quantile": c.quantile, "period_us": scans[-1]["period_us"] if choice else None}
     summ = "; ".join(parts)
+    quick = " (4000-slot quick look: the GPU clock state may not have settled; see P10)"
     if not choice:
-        return CheckResult("FAIL", summ + "; no preset meets the guarantee conditions",
+        return CheckResult("FAIL", summ + "; no preset meets the guarantee conditions" + quick,
                            "calibration would be infeasible: go through the environment "
                            "checklist and send these lines", data)
-    summ += f"; predicted choice: preset {choice} at T = {data['period_us']:.0f} us"
+    summ += f"; predicted choice: preset {choice} at T = {data['period_us']:.0f} us" + quick
     act = []
     if relaxed:
         act.append(f"nothing to set: `slotguard calibrate` applies the same rule and relaxes "
@@ -430,8 +438,266 @@ def p9_greenctx() -> CheckResult:
                        "stack", r)
 
 
-def run_probe(out: str, greenctx: bool, dry_run: bool) -> int:
-    cfg = load_config(None)
+# ----------------------------------------------------------------------------- P10
+
+# Durations of P10 (seconds). Module constants so that the CPU test can shorten them.
+P10_IDLE_S = 2.0          # GPU idle before each condition
+P10_WARM_S = 1.0          # block A: discarded warm-up ...
+P10_MEAS_S = 6.0          # ... and measured part (all timing numbers come from A)
+P10_B_S = 3.0             # block B, sampler running (clock numbers come from B)
+P10_HOT_S = 2.0           # hot reference: back-to-back replays
+P10_FILLER_WARM_S = 0.5   # filler bounds: free-running, discarded ...
+P10_FILLER_S = 1.0        # ... and measured
+P10_SAMPLE_INTERVAL_S = 0.25
+P10_MODES = ("off", "gated", "free")
+SLOW_LIMIT = 1.25
+
+
+def _hot_span_gpu(ran, seconds: float) -> float:
+    """Median GPU span of the last 200 of back-to-back replays of the heavy-level graph."""
+    # GPU-only: not exercised in CI
+    g = ran.graphs[0]
+    s = torch.cuda.Stream()
+    torch.cuda.set_stream(s)
+    ring = 200
+    e0 = [torch.cuda.Event(enable_timing=True) for _ in range(ring)]
+    e1 = [torch.cuda.Event(enable_timing=True) for _ in range(ring)]
+    n = 0
+    t_end = time.perf_counter() + seconds
+    while n < ring or time.perf_counter() < t_end:
+        i = n % ring
+        if n >= ring:
+            e1[i].synchronize()        # at most `ring` replays queued: the GPU never idles
+        e0[i].record(s)
+        g.replay()
+        e1[i].record(s)
+        n += 1
+    s.synchronize()
+    torch.cuda.set_stream(torch.cuda.default_stream())
+    return float(np.median([e0[i].elapsed_time(e1[i]) * 1000.0 for i in range(ring)]))
+
+
+def _smi_sampler(cfg):
+    """Default sampler hook: `start(seconds)` launches the bounded nvidia-smi.exe sampler and
+    returns `stop()`, which returns the readings taken between start and stop."""
+    from . import clockstate
+    exe, core = cfg.platform.nvidia_smi_exe, cfg.timing.cpu_core
+
+    def start(seconds: float):
+        n = int(seconds / P10_SAMPLE_INTERVAL_S) + 2
+        t0 = time.monotonic()
+        p = clockstate.start_sampler(exe, n, P10_SAMPLE_INTERVAL_S, core)
+
+        def stop() -> list:
+            t1 = time.monotonic()
+            got = clockstate.collect(p, timeout=1.0)
+            return [d for d in got if t0 <= float(d.get("t", -1.0)) <= t1]
+        return stop
+    return start
+
+
+def clock_verdict(rows: list, g_hot_us, clock_hot) -> tuple[str, str, str]:
+    """Pure: (status, text, decision) of P10. `text` holds the findings; its last line is the
+    one-sentence reason printed with the decision."""
+    by = {(r["T_us"], r["keepalive"]): r for r in rows}
+    Ts = sorted({r["T_us"] for r in rows})
+    off = {T: by.get((T, "off")) for T in Ts}
+
+    def has(r, *keys):
+        return r is not None and all(r.get(k) is not None for k in keys)
+    if not Ts or not g_hot_us or g_hot_us <= 0 or not all(has(off[T], "g_p50", "g_last")
+                                                          for T in Ts):
+        return ("WARN", "rows missing\nthe decision needs the hot reference and, at every period, "
+                "the keep-alive-off row with a GPU span", "undetermined")
+    art = []
+    for T in Ts:
+        r = off[T]
+        lim = max(30.0, 0.2 * r["g_p50"])
+        if r.get("eg_p50") is not None and r["eg_p50"] > lim:
+            art.append(f"T = {T:.0f} us: host exec - GPU span p50 {r['eg_p50']:.1f} us > "
+                       f"{lim:.1f} us")
+        if r.get("u_p99") is not None and r["u_p99"] > 30.0:
+            art.append(f"T = {T:.0f} us: detection uncertainty p99 {r['u_p99']:.1f} us > 30 us")
+    if art:
+        return ("FAIL", "measurement artefact, keep-alive off: " + "; ".join(art)
+                + "\nthe host sees slot completions late (a measurement artefact, not a GPU "
+                "slow-down): do not calibrate on these numbers", "detection_artefact")
+    slow = {T: off[T]["g_last"] / g_hot_us for T in Ts}
+    hot = (clock_hot or {}).get("sm_mhz_p50")
+    parts = []
+    for T in Ts:
+        dur = (off[T].get("clock") or {}).get("sm_mhz_p50")
+        if hot and dur:
+            ratio = hot / dur
+            expl = ("consistent with clock scaling" if 1 / 1.5 <= ratio / slow[T] <= 1.5 else
+                    "the reported SM clock does not explain it: power gating or platform "
+                    "scheduler") + f" (SM clock {hot:.0f} MHz hot, {dur:.0f} MHz during the block)"
+        else:
+            expl = "clock not readable"
+        parts.append(f"T = {T:.0f} us x{slow[T]:.2f}, {expl}")
+    text = (f"slow-down factor = GPU span in the last second, keep-alive off / hot reference "
+            f"{g_hot_us:.1f} us: " + "; ".join(parts))
+    a0, a1 = off[Ts[0]].get("a_p50"), off[Ts[-1]].get("a_p50")
+    if len(Ts) > 1 and a0 and a1 and a1 > 2 * a0:
+        text += (f"; launch-to-start p50 grows from {a0:.1f} us at T = {Ts[0]:.0f} us to "
+                 f"{a1:.1f} us at T = {Ts[-1]:.0f} us (wake-up latency)")
+    slowed = [T for T in Ts if slow[T] >= SLOW_LIMIT]
+    if not slowed:
+        return ("PASS", text + f"\nno GPU-side slow-down at any period (all factors below "
+                f"{SLOW_LIMIT}): keep-alive is not needed", "not_needed")
+
+    def restores(mode, key, T):
+        r = by.get((T, mode))
+        return r is not None and r.get(key) is not None and r[key] / g_hot_us <= SLOW_LIMIT
+    g_ok = [T for T in Ts if restores("gated", "g_p50", T)]
+    f_ok = [T for T in Ts if restores("free", "g_p10", T)]
+
+    def names(ts):
+        return ", ".join(f"{T:.0f}" for T in ts) + " us" if ts else "no period"
+    text += (f"; GPU-side slow-down at T = {names(slowed)}; keep-alive gated restores the span "
+             f"(G p50 within {SLOW_LIMIT} x hot) at T = {names(g_ok)}, free (G p10) at "
+             f"T = {names(f_ok)}")
+    long_ = [T for T in Ts if T >= 1000]
+    if all(T in g_ok for T in slowed):
+        return ("WARN", text + f"\nthe gated keep-alive restores the GPU span at every period "
+                f"with a slow-down ({names(slowed)}): calibrate with --keepalive",
+                "keepalive_gated")
+    if long_ and all(T in g_ok for T in long_):
+        return ("WARN", text + f"\nthe gated keep-alive restores the GPU span at "
+                f"{names(long_)} but not at {names([T for T in slowed if T not in g_ok])}: "
+                f"calibrate with --keepalive (the calibration relaxes the timing if needed)",
+                "keepalive_gated")
+    if all(T in f_ok for T in slowed):
+        return ("WARN", text + "\nonly the free-running filler, which ignores the release, "
+                "restores the GPU span; the gated one does not, so keep-alive cannot be used "
+                "under the guarantee", "keepalive_free_only")
+    return ("WARN", text + "\nneither the gated nor the free-running filler restores the GPU "
+            "span: the slow-down is not a clock that follows the load", "keepalive_ineffective")
+
+
+def _row_line(r: dict) -> str:
+    c = r.get("clock") or {}
+    from .clockstate import fmt_summary
+    return (f"    T = {r['T_us']:.0f} us keep-alive {r['keepalive']}: service p50/p99.9 "
+            f"{_f(r['svc_p50'])}/{_f(r['svc_p999'])}, G p10/p50 {_f(r['g_p10'])}/"
+            f"{_f(r['g_p50'])}, G first/last s {_f(r['g_first'])}/{_f(r['g_last'])}, "
+            f"launch-to-start p50/p99 {_f(r['a_p50'])}/{_f(r['a_p99'])}, host exec - G p50/p99 "
+            f"{_f(r['eg_p50'])}/{_f(r['eg_p99'])}, detection uncertainty p99/max "
+            f"{_f(r['u_p99'])}/{_f(r['u_max'])} us; queued {r['n_queued']}, dropped "
+            f"{r['n_dropped']}, fillers/slot {r['ka_per_slot']:.2f}; clock during B: "
+            f"{fmt_summary(c)}; G p50 in B {_f(r['g_b_p50'])} us")
+
+
+def p10_clock(cfg, slots: dict, *, hot_span=None, sampler=None, sleep=time.sleep) -> CheckResult:
+    """Service time versus GPU span of the smallest preset at every period of the timing ladder,
+    keep-alive off / gated / free, with the GPU clock sampled during a second block. Decides
+    whether the slot slows down on the GPU side when the GPU idles between slots, whether the
+    numbers are a detection artefact instead, and whether the opt-in keep-alive restores the
+    span. The three hooks let the CPU test run it on the simulator."""
+    from . import clockstate
+    from .analysis import split_stats
+    from .backend_torch import TorchBackend, make_streams
+    from .calibrate import bound_of
+    from .clock import PerfClock
+    from .dispatcher import chunk_capacity_for, run_block
+    from .experiment import timed_region
+    from .policy import FreeRun, KeepAlive, NoAI
+    from .tenants import Filler
+    t, c = cfg.timing, cfg.calib
+    sg = cfg.modes.slotguard
+    preset = next(iter(slots))
+    ran = slots[preset]
+    hot_span = hot_span or (lambda r: _hot_span_gpu(r, P10_HOT_S))
+    sampler = sampler or _smi_sampler(cfg)
+    filler = Filler(cfg.platform.keepalive.size)
+    be = TorchBackend(ran, None, ran_priority=0, ai_priority=0, max_backlog=t.max_backlog,
+                      streams=make_streams(0, 0), filler=filler)
+    be.warm_up()
+    clock = PerfClock()
+    idx = be.n_rungs
+    ladder = timing_ladder({"period_us": float(t.period_us), "deadline_us": float(t.deadline_us),
+                            "tight_deadline_us": float(t.tight_deadline_us)})
+    stall_ns = int(t.stall_us * 1000)
+
+    def ns(us):
+        return int(round(us * 1000))
+    # 1. hot reference
+    stop = sampler(P10_HOT_S)
+    g_hot = float(hot_span(ran))
+    clock_hot = clockstate.summarize(stop())
+    # 2. filler bounds (free-running, warm prefix discarded)
+    T0 = ns(ladder[0]["period_us"])
+    n_f = int(math.ceil((P10_FILLER_WARM_S + P10_FILLER_S) * 1e9 / T0))
+    with timed_region(cfg):
+        lf = run_block(be, clock, FreeRun(idx, 1), n_slots=n_f, period_ns=T0, ran_enabled=False,
+                       chunk_capacity=chunk_capacity_for(n_f, n_f * T0, 0), start_delay_ns=0)
+    keep = (lf.c_done_ns >= 0) & (lf.c_issue_ns >= P10_FILLER_WARM_S * 1e9)
+    w_ka = 2.0 * bound_of((lf.c_done_ns[keep] - lf.c_issue_ns[keep]) / 1000.0, c.quantile,
+                          c.k_out)[0]
+    l_ka = 2.0 * bound_of((lf.c_launch_done_ns[keep] - lf.c_issue_ns[keep]) / 1000.0, c.quantile,
+                          c.k_out)[0]
+
+    def policy(mode):
+        if mode == "off":
+            return NoAI()
+        return KeepAlive(NoAI(), idx, w_ns=ns(w_ka), l_ns=ns(l_ka), guard_ns=ns(sg.guard_us),
+                         cpu_guard_ns=ns(sg.cpu_guard_us),
+                         min_interval_ns=ns(cfg.platform.keepalive.min_interval_us),
+                         gated=mode == "gated")
+
+    def block(mode, pn, n_slots, warm):
+        # capacity for a 10 us chunk cycle: the free filler runs back to back, whatever W is
+        cap = chunk_capacity_for(n_slots, n_slots * pn, 0)
+        with timed_region(cfg):
+            return run_block(be, clock, policy(mode), n_slots=n_slots, period_ns=pn,
+                             warmup_slots=warm, max_backlog=t.max_backlog, stall_ns=stall_ns,
+                             chunk_capacity=cap)
+    # 3. the conditions
+    rows = []
+    for tm in ladder:
+        T = float(tm["period_us"])
+        pn = ns(T)
+        warm = int(round(P10_WARM_S * 1e6 / T))
+        meas = int(round(P10_MEAS_S * 1e6 / T))
+        for mode in P10_MODES:
+            sleep(P10_IDLE_S)
+            la = block(mode, pn, warm + meas, warm)
+            m = alone_stats(la, c.k_out, c.quantile, c.rho)
+            sp = m["split"]
+            nf = int(((la.c_rung_idx == idx) & (la.c_issue_ns >= warm * pn)).sum())
+            stop = sampler(P10_B_S)
+            lb = block(mode, pn, int(round(P10_B_S * 1e6 / T)), 0)
+            clk = clockstate.summarize(stop())
+            spb = split_stats(lb, (lb.s_dropped == 0) & (lb.s_cpu_stall == 0), pn)
+            rows.append({"T_us": T, "keepalive": mode, "svc_p50": m["p50_us"],
+                         "chunk_log_full": bool(la.chunk_log_full or lb.chunk_log_full),
+                         "svc_p999": m["p999_us"], "g_p10": sp["g_p10"], "g_p50": sp["g_p50"],
+                         "g_first": sp["g_first"], "g_last": sp["g_last"], "a_p50": sp["a_p50"],
+                         "a_p99": sp["a_p99"], "eg_p50": sp["eg_p50"], "eg_p99": sp["eg_p99"],
+                         "u_p99": sp["u_p99"], "u_max": sp["u_max"], "n": sp["n"],
+                         "n_queued": m["n_queued"], "n_dropped": m["n_dropped"],
+                         "ka_per_slot": nf / m["n"] if m["n"] else 0.0, "clock": clk,
+                         "g_b_p50": spb["g_p50"], "stalls": int(la.n_stalls)})
+    status, text, decision = clock_verdict(rows, g_hot, clock_hot)
+    findings, _, reason = text.rpartition("\n")
+    line = f"decision: {decision}: {reason}"
+    head = (f"preset {preset}, RAN alone at T = "
+            + "/".join(f"{tm['period_us']:.0f}" for tm in ladder)
+            + f" us, keep-alive off/gated/free; hot reference (back-to-back) GPU span p50 "
+            f"{g_hot:.1f} us, clock {clockstate.fmt_summary(clock_hot)}; filler bounds W/L "
+            f"{w_ka:.1f}/{l_ka:.1f} us")
+    summ = "\n".join([head] + [_row_line(r) for r in rows] + ["    " + findings])
+    act = {"not_needed": "", "keepalive_gated": "calibrate with --keepalive (see decision)",
+           "detection_artefact": "STOP: paste everything"}.get(decision,
+                                                               "run both short calibrations, "
+                                                               "paste everything, stop")
+    data = {"preset": preset, "rows": rows, "g_hot": g_hot, "clock_hot": clock_hot,
+            "w_ka_us": w_ka, "l_ka_us": l_ka, "decision": decision, "decision_line": line}
+    return CheckResult(status, summ, act, data)
+
+
+def run_probe(out: str, greenctx: bool, dry_run: bool, config: str | None = None) -> int:
+    cfg = load_config(config)
     if not dry_run:
         from .backend_torch import require_cuda
         require_cuda()
@@ -467,6 +733,7 @@ def run_probe(out: str, greenctx: bool, dry_run: bool) -> int:
         ("P7", (lambda: p7_pacing(cfg, get_slots())) if cuda else None),
         ("P8", lambda: p8_clients(cfg)),
         ("P9", p9_greenctx if (greenctx and cuda) else None),
+        ("P10", (lambda: p10_clock(cfg, get_slots())) if cuda else None),
     ]
     for name, fn in checks:
         if fn is None:
@@ -482,6 +749,8 @@ def run_probe(out: str, greenctx: bool, dry_run: bool) -> int:
             line_status = r.status
         results[name] = r
         print(f"{name} {line_status}  {r.summary} | action: {r.action or 'none'}", flush=True)
+        if r.data.get("decision_line"):
+            print(r.data["decision_line"], flush=True)
     stop = [n for n in ("P1", "P3", "P4") if results[n].status in ("FAIL", "ERROR")]
     p3 = results["P3"].data
     caps = {"schema": 1, "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -492,7 +761,9 @@ def run_probe(out: str, greenctx: bool, dry_run: bool) -> int:
                           or bool(results["P7"].data.get("relaxed")),
                           "substitute_stages": p3.get("substituted", []),
                           "prio_levels": results["P1"].data.get("prio_obtained", [-3, 0]),
-                          "greenctx": results["P9"].status if greenctx else "not evaluated"}}
+                          "greenctx": results["P9"].status if greenctx else "not evaluated",
+                          "keepalive": results["P10"].data.get(
+                              "decision", "undetermined" if cuda else "not evaluated")}}
     from .analysis import _jsonable
     with open(out, "w", encoding="utf-8") as fh:
         json.dump(_jsonable(caps), fh, indent=2)

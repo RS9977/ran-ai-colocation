@@ -23,17 +23,21 @@ SUMMARY_COLUMNS: list[str] = [
     "jit_max", "xg_p50", "xg_p99", "ai_work_per_s", "ai_norm", "ai_vs_ceiling", "n_chunks",
     "n_overrun", "bound_us", "n_bound_viol", "n_bound_episodes", "tightness", "n_exceed_c",
     "n_exceed_j", "backoffs", "c_hat_us", "j_hat_us", "temp_start", "temp_end", "mem_peak_mb",
-    "stalls", "valid",
+    "stalls", "valid", "g_p50", "g_first", "g_last", "det_unc_p99", "keepalive", "n_keepalive",
+    "n_ka_overrun", "clk_sm_start", "clk_sm_end",
 ]
 
 SLOT_ARRAYS = {"s_level": np.int8, "s_release_ns": np.int64, "s_submit_start_ns": np.int64,
                "s_submit_done_ns": np.int64, "s_done_ns": np.int64, "s_gpu_span_us": np.float32,
                "s_ai_out": np.int8, "s_cpu_stall": np.int8, "s_dropped": np.int8,
-               "s_warmup": np.int8}
+               "s_warmup": np.int8, "s_start_ns": np.int64, "s_done_lo_ns": np.int64}
+# slot arrays added later: a block file written before them loads with -1 (not observed)
+OPTIONAL_SLOT_ARRAYS = ("s_start_ns", "s_done_lo_ns")
 CHUNK_ARRAYS = {"c_rung": np.int32, "c_issue_ns": np.int64, "c_launch_done_ns": np.int64,
                 "c_done_ns": np.int64, "c_wcet_us": np.float32, "c_next_release_ns": np.int64,
                 "c_planned_cross": np.int8}
 PLATFORM = "on a laptop GPU under WSL2"
+KEEPALIVE_NOTE = ", with a keep-alive filler load between slots"
 XG_SPREAD_US = 50.0     # default of analysis.xg_spread_us (see session_status)
 
 
@@ -120,6 +124,10 @@ def load_block(path) -> Block:
             arrays = {k: f[k] for k in f.files}
     except Exception as e:  # zipfile, OSError, ValueError, EOFError ...
         raise BadInput(f"cannot read block file {path}: {type(e).__name__}: {e}") from None
+    if "s_release_ns" in arrays:
+        for k in OPTIONAL_SLOT_ARRAYS:
+            if k not in arrays:
+                arrays[k] = np.full(arrays["s_release_ns"].size, -1, np.int64)
     missing = [k for k in list(SLOT_ARRAYS) + list(CHUNK_ARRAYS) + ["meta_json", "loop_hist"]
                if k not in arrays]
     if missing:
@@ -165,13 +173,89 @@ def derive(block: Block) -> Derived:
                    measured=a["s_warmup"] == 0, stall=a["s_cpu_stall"] == 1)
 
 
-def xg_values(done_ns, submit_start_ns, X, G, use) -> np.ndarray:
-    """`X - G` of the slots launched onto an empty RAN stream (the previous slot had been seen
-    complete before this launch call began), restricted to `use`. Also used by probe P7."""
+def empty_stream_mask(done_ns, submit_start_ns, X, G, use) -> np.ndarray:
+    """Slots launched onto an empty RAN stream (the previous slot had been seen complete before
+    this launch call began), restricted to `use`, with a finite X and G."""
     ok = np.zeros(done_ns.size, bool)
     ok[1:] = (done_ns[:-1] >= 0) & (done_ns[:-1] <= submit_start_ns[1:]) & (done_ns[1:] >= 0)
     ok &= use & np.isfinite(G) & np.isfinite(X)
+    return ok
+
+
+def xg_values(done_ns, submit_start_ns, X, G, use) -> np.ndarray:
+    """`X - G` of the slots launched onto an empty RAN stream (`empty_stream_mask`). Also used by
+    probe P7."""
+    ok = empty_stream_mask(done_ns, submit_start_ns, X, G, use)
     return X[ok] - G[ok]
+
+
+SPLIT_KEYS = ("n", "a_p50", "a_p99", "e_p50", "e_p99", "g_p10", "g_p50", "g_p99", "eg_p50",
+              "eg_p99", "u_p50", "u_p99", "u_max", "n_u_gt20", "g_first", "g_last", "tail_a",
+              "tail_g", "tail_eg")
+
+
+def split_stats(log_or_arrays, use, period_ns) -> dict:
+    """Split of `X` per slot (pure). Over the slots in `use` launched onto an empty RAN stream
+    whose start was seen: launch-to-start `a = start - submit_done`, execution as the host saw it
+    `e = done - start`, GPU span `G` (CUDA events), host execution minus GPU span `e - G`. The
+    detection uncertainty `u = done - done_lo` (the true completion lies in `(done_lo, done]`)
+    is taken over all finished slots in `use`. `g_first` / `g_last`: p50 of `G` over the first
+    and the last second of those slots by release time (first and last tenth below 4 s).
+    `tail_*`: medians over the slots whose `X` is above its own p99. None when no samples."""
+    def get(k):
+        src = log_or_arrays
+        has = (k in src) if isinstance(src, dict) else hasattr(src, k)
+        if not has and k in OPTIONAL_SLOT_ARRAYS:       # written before these arrays existed
+            return np.full(get("s_release_ns").size, -1, np.int64)
+        return np.asarray(src[k] if isinstance(src, dict) else getattr(src, k))
+    out: dict = {k: None for k in SPLIT_KEYS}
+    out["n"] = 0
+    out["n_u_gt20"] = 0
+    rel = get("s_release_ns").astype(np.float64)
+    if rel.size == 0:
+        return out
+    use = np.asarray(use, bool)
+    sub0, sub1 = get("s_submit_start_ns"), get("s_submit_done_ns").astype(np.float64)
+    don = get("s_done_ns")
+    donf = don.astype(np.float64)
+    G = get("s_gpu_span_us").astype(np.float64)
+    st = get("s_start_ns").astype(np.float64)
+    lo = get("s_done_lo_ns").astype(np.float64)
+    fin = don >= 0
+    X = np.where(fin, (donf - sub1) / 1000.0, np.inf)
+
+    def pc(x, p):
+        return percentile_censored(x, p) if x.size else None
+
+    fu = use & fin & (lo >= 0)
+    u = (donf[fu] - lo[fu]) / 1000.0
+    if u.size:
+        out.update(u_p50=pc(u, 50), u_p99=pc(u, 99), u_max=float(u.max()),
+                   n_u_gt20=int((u > 20.0).sum()))
+    m = empty_stream_mask(don, sub0, X, G, use) & (st >= 0)
+    n = int(m.sum())
+    out["n"] = n
+    if not n:
+        return out
+    a = (st[m] - sub1[m]) / 1000.0
+    e = (donf[m] - st[m]) / 1000.0
+    g = G[m]
+    eg = e - g
+    out.update(a_p50=pc(a, 50), a_p99=pc(a, 99), e_p50=pc(e, 50), e_p99=pc(e, 99),
+               g_p10=pc(g, 10), g_p50=pc(g, 50), g_p99=pc(g, 99), eg_p50=pc(eg, 50),
+               eg_p99=pc(eg, 99))
+    r = rel[m]
+    T = float(period_ns) if period_ns else 0.0
+    span = float(r.max() - r.min()) + T
+    w = 1e9 if span >= 4e9 else span / 10.0
+    first, last = r < r.min() + w, r > r.max() + T - w
+    out["g_first"] = pc(g[first], 50)
+    out["g_last"] = pc(g[last], 50)
+    x = X[m]
+    tail = x > percentile_censored(x, 99)
+    if tail.any():
+        out.update(tail_a=pc(a[tail], 50), tail_g=pc(g[tail], 50), tail_eg=pc(eg[tail], 50))
+    return out
 
 
 def _fmt(v):
@@ -229,6 +313,10 @@ def summarize_block(block: Block, ref: dict) -> dict:
             xg = xg_values(a["s_done_ns"], a["s_submit_start_ns"], d.X, d.G, ms)
             if xg.size:
                 row.update(xg_p50=percentile_censored(xg, 50), xg_p99=percentile_censored(xg, 99))
+        sp = split_stats(a, d.measured & ~d.stall, int(round(float(m["period_us"]) * 1000))
+                         if m.get("period_us") else 0)
+        row.update(g_p50=_fmt(sp["g_p50"]), g_first=_fmt(sp["g_first"]),
+                   g_last=_fmt(sp["g_last"]), det_unc_p99=_fmt(sp["u_p99"]))
         ok = ~st
         for name, flags in (("D", miss), ("Dt", mt)):
             ev[name] = {"n": int(flags.sum()), "ep": episodes(flags, gap),
@@ -252,13 +340,21 @@ def summarize_block(block: Block, ref: dict) -> dict:
     else:
         row["n_slots"] = 0
     row["_ev"] = ev
-    # AI side
-    cr = a["c_rung"]
+    ka = m.get("keepalive") or {}
+    row["keepalive"] = int(bool(ka.get("enabled")))
+    for col, key in (("clk_sm_start", "clock_start"), ("clk_sm_end", "clock_end")):
+        c = m.get(key)
+        row[col] = _fmt(c.get("sm_mhz")) if isinstance(c, dict) else ""
+    # AI side; keep-alive filler chunks (c_rung == 0) are not AI work and are counted apart
+    cr_all = a["c_rung"]
+    filler = cr_all == 0
+    tc = ~filler
+    cr = cr_all[tc]
     row["n_chunks"] = int(cr.size)
     rungs, wu = m.get("rungs") or [], m.get("work_units") or []
     unit = {int(r): float(w) for r, w in zip(rungs, wu)}
     w0, w1 = _measured_window_ns(m)
-    cd = a["c_done_ns"]
+    cd = a["c_done_ns"][tc]
     if mode == "naive_xproc" and m.get("xproc"):
         x = m["xproc"]
         row["ai_work_per_s"] = float(x["work_units"]) / float(x["elapsed_s"]) if x.get(
@@ -277,8 +373,11 @@ def summarize_block(block: Block, ref: dict) -> dict:
     wc = a["c_wcet_us"].astype(np.float64)
     dur = (a["c_done_ns"] - a["c_issue_ns"]) / 1000.0
     fin = (a["c_done_ns"] >= 0) & np.isfinite(wc) & (a["c_planned_cross"] == 0)
-    row["n_overrun"] = int((dur[fin] > wc[fin]).sum()) if cr.size else 0
-    done = a["c_done_ns"] >= 0
+    over = fin & (dur > wc)
+    row["n_overrun"] = int((over & tc).sum())
+    row["n_keepalive"] = int(filler.sum())
+    row["n_ka_overrun"] = int((over & filler).sum())
+    done = (a["c_done_ns"] >= 0) & tc
     row["_median_chunk_us"] = float(np.median(dur[done])) if done.any() else float("nan")
     return row
 
@@ -477,9 +576,14 @@ def session_status(s: SessionData) -> dict:
     if bad:
         reasons.append(f"invalid blocks: {', '.join(sorted(set(bad)))}")
     return {"run_id": s.run_id, "tenant": s.tenant, "status": "INCONCLUSIVE" if reasons else "OK",
-            "reasons": reasons, "p0": p0, "e0": e0, "n0": n0, "eps_c": eps_c, "xg_p99": xg_p99,
+            "keepalive": keepalive_on(s.calib), "reasons": reasons, "p0": p0, "e0": e0,
+            "n0": n0, "eps_c": eps_c, "xg_p99": xg_p99,
             "xg_p50": xg_p50, "xg_spread": xg_spread, "xg_drift": xg_drift,
             "xg_drift99": xg_drift99, "xg_limit": lim}
+
+
+def keepalive_on(calib: dict | None) -> bool:
+    return bool(((calib or {}).get("keepalive") or {}).get("enabled"))
 
 
 def _a_i(s: SessionData, mode: str, key: str) -> dict:
@@ -713,6 +817,8 @@ def evaluate_claims(sessions: list[SessionData]) -> dict:
     n_total = sum(sum(int(r.get("n_slots") or 0) for r in _rows(s, mode="slotguard", pattern=None))
                   for s in ok)
     where = "on the simulated GPU" if simulated else PLATFORM
+    if any(keepalive_on(s.calib) for s in sessions):
+        where += KEEPALIVE_NOTE
     if C["result"] == "PASS":
         C["wording"] = (f"no miss and no bound violation beyond the platform floor in {n_total} "
                         f"slots, with assumptions A1 to A5 audited, {where}")
