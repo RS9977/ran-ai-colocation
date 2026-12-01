@@ -1,0 +1,2048 @@
+{
+  "schema": 1,
+  "simulated": false,
+  "demo": false,
+  "valid_for_claims": true,
+  "sessions": [
+    {
+      "run_id": "20261201-181819-matmul",
+      "tenant": "matmul",
+      "status": "OK",
+      "keepalive": true,
+      "reasons": [],
+      "excluded": [],
+      "p0": 6.31578947368421e-05,
+      "e0": 3,
+      "e0_nostall": 3,
+      "n0": 190000,
+      "eps_c": 0.0009997755605884392,
+      "xg_p99": 123.95100097656251,
+      "xg_p50": -52.64701513671875,
+      "xg_spread": 176.6439884033203,
+      "xg_drift": 10.028981445312496,
+      "xg_drift99": 17.486976562500047,
+      "xg_limit": 50.0
+    }
+  ],
+  "not_run": [
+    "mlp",
+    "memcpy"
+  ],
+  "d_eval_us": 6000.0,
+  "d_eval_reason": "naive breaks D",
+  "claims": {
+    "A": {
+      "result": "PASS",
+      "where": [
+        "in-process",
+        "cross-process"
+      ],
+      "attribution": "contention-dominated",
+      "numbers": {
+        "A-i": {
+          "naive@D": {
+            "holds": true,
+            "rates": [
+              0.9996,
+              0.9994
+            ],
+            "threshold": 0.01,
+            "reps": 2
+          },
+          "naive@Dt": {
+            "holds": true,
+            "rates": [
+              0.9999,
+              0.9998
+            ],
+            "threshold": 0.2026315789473684,
+            "reps": 2
+          },
+          "naive_xproc@D": {
+            "holds": true,
+            "rates": [
+              0.165,
+              0.2013
+            ],
+            "threshold": 0.01,
+            "reps": 2
+          },
+          "naive_xproc@Dt": {
+            "holds": false,
+            "rates": [
+              0.1702,
+              0.2038
+            ],
+            "threshold": 0.2026315789473684,
+            "reps": 2
+          }
+        },
+        "A-ii": {
+          "attribution": "contention-dominated",
+          "slope": 2.379542489596218,
+          "intercept": 1464.99060419475,
+          "r2": 0.503311015598722,
+          "n_rungs": 6,
+          "x_us": [
+            330.10850000000005,
+            355.6365,
+            335.46675,
+            548.495,
+            1154.8629999999998,
+            1998.08825
+          ],
+          "y_us": [
+            1822.6755,
+            1835.5265,
+            2150.995,
+            2120.304,
+            7324.4205,
+            4773.7875
+          ]
+        }
+      },
+      "evaluated": [
+        "in-process",
+        "cross-process"
+      ],
+      "not_evaluated": []
+    },
+    "B": {
+      "result": "PASS",
+      "knob": "stream priorities (as PyTorch exposes them)",
+      "per_tenant": {
+        "matmul": {
+          "verdict": "insufficient",
+          "p": 0.07462890854070454,
+          "e1": 2,
+          "n1": 20000,
+          "e0": 3,
+          "n0": 190000,
+          "k1": 20000,
+          "k0": 12,
+          "gross_rate": true,
+          "floor_verdict": "above",
+          "rate": 1.0
+        }
+      },
+      "numbers": {}
+    },
+    "C": {
+      "result": "FAIL",
+      "per_tenant": {
+        "matmul": {
+          "C-i": "PASS-relative",
+          "C-i_numbers": {
+            "verdict": "not_above",
+            "p": 0.8125,
+            "e1": 2,
+            "n1": 150000,
+            "e0": 3,
+            "n0": 150000,
+            "k1": 2,
+            "k0": 12,
+            "gross_rate": false,
+            "evaluated_on": "soak"
+          },
+          "misses": [
+            {
+              "slot": 3032,
+              "R_us": 7405.148,
+              "stall": 0,
+              "miss_D": 1,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 3033,
+              "R_us": 5430.259,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 3034,
+              "R_us": 3807.83,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 21001,
+              "R_us": 2915.135,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 21002,
+              "R_us": 3913.547,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 21003,
+              "R_us": 2114.527,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 22677,
+              "R_us": 2539.005,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 28014,
+              "R_us": 3138.481,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 30917,
+              "R_us": 3052.168,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 40981,
+              "R_us": 2231.831,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 44062,
+              "R_us": 2465.527,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 44213,
+              "R_us": 2032.373,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 45959,
+              "R_us": 2929.081,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 64033,
+              "R_us": 3346.161,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 67710,
+              "R_us": 2324.613,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 68398,
+              "R_us": 2348.996,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 68425,
+              "R_us": 2885.873,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 68445,
+              "R_us": 2006.178,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 68469,
+              "R_us": 2513.759,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 68581,
+              "R_us": 3073.735,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 68987,
+              "R_us": 2156.654,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 69152,
+              "R_us": 2416.362,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 69201,
+              "R_us": 2155.891,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 69204,
+              "R_us": 2443.231,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70331,
+              "R_us": 2569.708,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70332,
+              "R_us": 2709.876,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70333,
+              "R_us": 2085.626,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70335,
+              "R_us": 2069.49,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70338,
+              "R_us": 2250.488,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70345,
+              "R_us": 2153.593,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70347,
+              "R_us": 2022.122,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70348,
+              "R_us": 3410.96,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70366,
+              "R_us": 3583.213,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70368,
+              "R_us": 2224.32,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70369,
+              "R_us": 2220.706,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70370,
+              "R_us": 3685.715,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70447,
+              "R_us": 2560.136,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70467,
+              "R_us": 3474.646,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70470,
+              "R_us": 2615.1,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70471,
+              "R_us": 2517.202,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70472,
+              "R_us": 2415.825,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70609,
+              "R_us": 2701.492,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70615,
+              "R_us": 7174.694,
+              "stall": 0,
+              "miss_D": 1,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70616,
+              "R_us": 5489.203,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70617,
+              "R_us": 3751.263,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70681,
+              "R_us": 2819.202,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70682,
+              "R_us": 2771.909,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70683,
+              "R_us": 2223.873,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70684,
+              "R_us": 3357.341,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70749,
+              "R_us": 2109.229,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70750,
+              "R_us": 2859.755,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70751,
+              "R_us": 3129.497,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70754,
+              "R_us": 2384.475,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70931,
+              "R_us": 2937.563,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70954,
+              "R_us": 3470.357,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70996,
+              "R_us": 3798.122,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70997,
+              "R_us": 2036.931,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70998,
+              "R_us": 2462.067,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 70999,
+              "R_us": 2040.661,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71000,
+              "R_us": 2363.59,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71002,
+              "R_us": 2048.432,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71009,
+              "R_us": 2195.24,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71010,
+              "R_us": 2264.177,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71016,
+              "R_us": 2615.115,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71017,
+              "R_us": 2232.169,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71019,
+              "R_us": 2499.387,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71074,
+              "R_us": 2827.632,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71075,
+              "R_us": 2637.296,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71076,
+              "R_us": 2271.763,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71077,
+              "R_us": 2908.876,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71078,
+              "R_us": 2501.923,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71084,
+              "R_us": 3786.776,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71085,
+              "R_us": 3229.338,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71086,
+              "R_us": 4650.982,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71087,
+              "R_us": 2958.225,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71088,
+              "R_us": 3050.267,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71089,
+              "R_us": 3385.774,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71091,
+              "R_us": 2759.137,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71092,
+              "R_us": 2328.501,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71174,
+              "R_us": 4321.953,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71175,
+              "R_us": 2772.704,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71188,
+              "R_us": 2052.719,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71264,
+              "R_us": 3633.799,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71265,
+              "R_us": 3688.757,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71266,
+              "R_us": 4902.512,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71267,
+              "R_us": 3164.815,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71268,
+              "R_us": 4889.874,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71269,
+              "R_us": 2945.265,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71270,
+              "R_us": 2751.541,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71271,
+              "R_us": 3586.784,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71277,
+              "R_us": 3583.966,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71279,
+              "R_us": 2472.867,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71636,
+              "R_us": 3193.439,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71769,
+              "R_us": 2548.997,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71829,
+              "R_us": 2098.373,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71830,
+              "R_us": 2225.509,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71831,
+              "R_us": 3702.939,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71837,
+              "R_us": 2261.746,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71841,
+              "R_us": 2073.096,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71843,
+              "R_us": 3332.511,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71844,
+              "R_us": 3071.702,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71845,
+              "R_us": 2521.386,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71852,
+              "R_us": 2501.838,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71853,
+              "R_us": 2189.712,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71855,
+              "R_us": 2143.531,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71856,
+              "R_us": 2000.692,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71857,
+              "R_us": 3593.019,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71887,
+              "R_us": 2949.106,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71895,
+              "R_us": 2049.798,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 71914,
+              "R_us": 2222.244,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72071,
+              "R_us": 3007.149,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72118,
+              "R_us": 2373.594,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72119,
+              "R_us": 2182.676,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72121,
+              "R_us": 3401.166,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72124,
+              "R_us": 2053.986,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72261,
+              "R_us": 4127.673,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72262,
+              "R_us": 2728.823,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72265,
+              "R_us": 3313.346,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72267,
+              "R_us": 2893.425,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72268,
+              "R_us": 3463.765,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72331,
+              "R_us": 2356.677,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72354,
+              "R_us": 2551.73,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72355,
+              "R_us": 2397.047,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72434,
+              "R_us": 2717.898,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72435,
+              "R_us": 2918.541,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72436,
+              "R_us": 2640.856,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72438,
+              "R_us": 4630.013,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72439,
+              "R_us": 2983.347,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72440,
+              "R_us": 2464.367,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72441,
+              "R_us": 2016.793,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72504,
+              "R_us": 2712.649,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72505,
+              "R_us": 3105.731,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72508,
+              "R_us": 2497.511,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72579,
+              "R_us": 2489.811,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72580,
+              "R_us": 2373.677,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72581,
+              "R_us": 2782.844,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72582,
+              "R_us": 2716.274,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72639,
+              "R_us": 2821.881,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72641,
+              "R_us": 2314.527,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72644,
+              "R_us": 2706.019,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72645,
+              "R_us": 2442.045,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72646,
+              "R_us": 2065.486,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72723,
+              "R_us": 3320.422,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72727,
+              "R_us": 2291.834,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72785,
+              "R_us": 5215.552,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72786,
+              "R_us": 3472.205,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72788,
+              "R_us": 3034.129,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72789,
+              "R_us": 2629.089,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72790,
+              "R_us": 2350.282,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72792,
+              "R_us": 4116.96,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72793,
+              "R_us": 2359.563,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72806,
+              "R_us": 3322.956,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72807,
+              "R_us": 3371.263,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72808,
+              "R_us": 4081.925,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72809,
+              "R_us": 3949.97,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72810,
+              "R_us": 5786.957,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72811,
+              "R_us": 5055.206,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72812,
+              "R_us": 3305.581,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 72901,
+              "R_us": 3666.985,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73035,
+              "R_us": 2720.983,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73053,
+              "R_us": 2941.403,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73083,
+              "R_us": 2594.884,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73088,
+              "R_us": 2339.384,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73095,
+              "R_us": 4924.542,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73096,
+              "R_us": 3016.648,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73097,
+              "R_us": 3911.764,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73098,
+              "R_us": 2269.759,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73100,
+              "R_us": 3600.086,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73107,
+              "R_us": 3151.69,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73108,
+              "R_us": 3993.861,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73109,
+              "R_us": 3734.214,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73111,
+              "R_us": 2783.411,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73112,
+              "R_us": 3061.304,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73113,
+              "R_us": 2465.257,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73132,
+              "R_us": 2900.149,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73271,
+              "R_us": 2638.443,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73272,
+              "R_us": 2009.316,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73286,
+              "R_us": 2395.854,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73287,
+              "R_us": 3642.32,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73337,
+              "R_us": 2317.461,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73339,
+              "R_us": 3809.042,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73340,
+              "R_us": 2380.702,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73341,
+              "R_us": 3522.3,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73343,
+              "R_us": 4727.287,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73344,
+              "R_us": 4486.125,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73345,
+              "R_us": 7004.064,
+              "stall": 1,
+              "miss_D": 1,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73346,
+              "R_us": 5375.469,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73347,
+              "R_us": 3685.543,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73363,
+              "R_us": 8558.823,
+              "stall": 1,
+              "miss_D": 1,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73364,
+              "R_us": 6672.06,
+              "stall": 1,
+              "miss_D": 1,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73365,
+              "R_us": 6627.038,
+              "stall": 1,
+              "miss_D": 1,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73366,
+              "R_us": 5050.239,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73367,
+              "R_us": 5724.942,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73368,
+              "R_us": 5339.613,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73369,
+              "R_us": 3384.7,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73370,
+              "R_us": 2046.403,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73393,
+              "R_us": 4588.605,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73394,
+              "R_us": 2643.702,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73395,
+              "R_us": 3351.414,
+              "stall": 0,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            },
+            {
+              "slot": 73398,
+              "R_us": 2040.541,
+              "stall": 1,
+              "miss_D": 0,
+              "miss_tight": 1,
+              "cond_id": "slotguard-b0-soak"
+            }
+          ],
+          "C-ii": "PASS-relative",
+          "C-ii_numbers": {
+            "k1": 83,
+            "k0": 108,
+            "e1": 44,
+            "e0": 71,
+            "n1": 170000,
+            "n0": 190000,
+            "p": 0.9787396497066219,
+            "verdict": "not_above",
+            "tightness": 2.809459208880825
+          },
+          "C-iii": "FAIL",
+          "C-iii_numbers": {
+            "n_chunks": 187165,
+            "n_overrun": 476,
+            "overrun_limit": 0.0009999999999998899,
+            "n_exceed_c": {
+              "cond": 2,
+              "alone": 10,
+              "p": 0.9945176789541585
+            },
+            "n_exceed_j": {
+              "cond": 153,
+              "alone": 288,
+              "p": 0.9999999608628917
+            }
+          },
+          "C-iv": "degenerate",
+          "C-iv_numbers": {
+            "U": {
+              "slotguard": [
+                0.41975341588385995,
+                0.5400939368061486
+              ],
+              "static": [
+                0.0,
+                0.0
+              ],
+              "degenerate": true,
+              "ratio": null
+            },
+            "DDDDU": {
+              "slotguard": [
+                0.43114859094790775,
+                0.4409212211784799
+              ],
+              "static": [
+                0.0,
+                0.0
+              ],
+              "degenerate": true,
+              "ratio": null
+            },
+            "static": {
+              "gap_us": -655.7912499999999,
+              "w_hat_min_us": 786.02125,
+              "share_limit": 0.0
+            }
+          },
+          "C-v": "PASS",
+          "C-v_numbers": {
+            "ai_norm_mean": 0.47992367634500427
+          },
+          "bound_le_d_eval": true
+        }
+      },
+      "secondary_beta": {
+        "matmul": {
+          "250": {
+            "C-i": "PASS-relative",
+            "C-i_numbers": {
+              "verdict": "not_above",
+              "p": 1.0,
+              "e1": 0,
+              "n1": 20000,
+              "e0": 3,
+              "n0": 190000,
+              "k1": 0,
+              "k0": 12,
+              "gross_rate": false,
+              "evaluated_on": "regular blocks"
+            },
+            "misses": [],
+            "C-ii": "PASS-relative",
+            "C-ii_numbers": {
+              "k1": 3,
+              "k0": 108,
+              "e1": 2,
+              "e0": 71,
+              "n1": 20000,
+              "n0": 190000,
+              "p": 0.9941691120309966,
+              "verdict": "not_above",
+              "tightness": 1.5458107026972236
+            },
+            "C-iii": "PASS",
+            "C-iii_numbers": {
+              "n_chunks": 42249,
+              "n_overrun": 23,
+              "overrun_limit": 0.0009999999999998899,
+              "n_exceed_c": {
+                "cond": 0,
+                "alone": 10,
+                "p": 1.0
+              },
+              "n_exceed_j": {
+                "cond": 10,
+                "alone": 288,
+                "p": 0.9999888570534555
+              }
+            },
+            "label": "evidence about A3"
+          },
+          "500": {
+            "C-i": "PASS-relative",
+            "C-i_numbers": {
+              "verdict": "not_above",
+              "p": 1.0,
+              "e1": 0,
+              "n1": 20000,
+              "e0": 3,
+              "n0": 190000,
+              "k1": 0,
+              "k0": 12,
+              "gross_rate": false,
+              "evaluated_on": "regular blocks"
+            },
+            "misses": [],
+            "C-ii": "PASS-relative",
+            "C-ii_numbers": {
+              "k1": 5,
+              "k0": 108,
+              "e1": 5,
+              "e0": 71,
+              "n1": 20000,
+              "n0": 190000,
+              "p": 0.8607152882496415,
+              "verdict": "not_above",
+              "tightness": 1.2652560976436171
+            },
+            "C-iii": "PASS",
+            "C-iii_numbers": {
+              "n_chunks": 40889,
+              "n_overrun": 13,
+              "overrun_limit": 0.0009999999999998899,
+              "n_exceed_c": {
+                "cond": 2,
+                "alone": 10,
+                "p": 0.3190322740888795
+              },
+              "n_exceed_j": {
+                "cond": 18,
+                "alone": 288,
+                "p": 0.9918827079450134
+              }
+            },
+            "label": "evidence about A3"
+          },
+          "1000": {
+            "C-i": "PASS-relative",
+            "C-i_numbers": {
+              "verdict": "not_above",
+              "p": 1.0,
+              "e1": 0,
+              "n1": 20000,
+              "e0": 3,
+              "n0": 190000,
+              "k1": 0,
+              "k0": 12,
+              "gross_rate": false,
+              "evaluated_on": "regular blocks"
+            },
+            "misses": [],
+            "C-ii": "PASS-relative",
+            "C-ii_numbers": {
+              "k1": 0,
+              "k0": 108,
+              "e1": 0,
+              "e0": 71,
+              "n1": 20000,
+              "n0": 190000,
+              "p": 1.0,
+              "verdict": "not_above",
+              "tightness": 0.6463652169249265
+            },
+            "C-iii": "PASS",
+            "C-iii_numbers": {
+              "n_chunks": 27700,
+              "n_overrun": 0,
+              "overrun_limit": 0.0009999999999998899,
+              "n_exceed_c": {
+                "cond": 0,
+                "alone": 10,
+                "p": 1.0
+              },
+              "n_exceed_j": {
+                "cond": 3,
+                "alone": 288,
+                "p": 0.9999999998878684
+              }
+            },
+            "label": "evidence about A3"
+          },
+          "2000": {
+            "C-i": "FAIL",
+            "C-i_numbers": {
+              "verdict": "undetermined",
+              "p": 1.9227473991582473e-10,
+              "e1": 12,
+              "n1": 20000,
+              "e0": 3,
+              "n0": 190000,
+              "k1": 46,
+              "k0": 12,
+              "gross_rate": false,
+              "evaluated_on": "regular blocks"
+            },
+            "misses": [],
+            "C-ii": "FAIL",
+            "C-ii_numbers": {
+              "k1": 69,
+              "k0": 108,
+              "e1": 21,
+              "e0": 71,
+              "n1": 20000,
+              "n0": 190000,
+              "p": 0.00012594084008078313,
+              "verdict": "above",
+              "tightness": 4.413573195298644
+            },
+            "C-iii": "FAIL",
+            "C-iii_numbers": {
+              "n_chunks": 21224,
+              "n_overrun": 0,
+              "overrun_limit": 0.0009999999999998899,
+              "n_exceed_c": {
+                "cond": 0,
+                "alone": 10,
+                "p": 1.0
+              },
+              "n_exceed_j": {
+                "cond": 310,
+                "alone": 288,
+                "p": 2.049058372545413e-151
+              }
+            },
+            "label": "evidence about A3"
+          },
+          "3364": {
+            "C-i": "FAIL",
+            "C-i_numbers": {
+              "verdict": "undetermined",
+              "p": 1.2133032238090253e-34,
+              "e1": 37,
+              "n1": 20000,
+              "e0": 3,
+              "n0": 190000,
+              "k1": 90,
+              "k0": 12,
+              "gross_rate": false,
+              "evaluated_on": "regular blocks"
+            },
+            "misses": [],
+            "C-ii": "FAIL",
+            "C-ii_numbers": {
+              "k1": 90,
+              "k0": 108,
+              "e1": 37,
+              "e0": 71,
+              "n1": 20000,
+              "n0": 190000,
+              "p": 1.895613879213173e-12,
+              "verdict": "above",
+              "tightness": "inf"
+            },
+            "C-iii": "FAIL",
+            "C-iii_numbers": {
+              "n_chunks": 14252,
+              "n_overrun": 0,
+              "overrun_limit": 0.0009999999999998899,
+              "n_exceed_c": {
+                "cond": 3,
+                "alone": 10,
+                "p": 0.11994536418795403
+              },
+              "n_exceed_j": {
+                "cond": 662,
+                "alone": 288,
+                "p": 0.0
+              }
+            },
+            "label": "evidence about A3"
+          }
+        }
+      },
+      "wording": "the gated scheduler did not stay within the platform floor or its assumption audit in 290000 slots, on a laptop GPU under WSL2, with a free-running keep-alive filler as background load (the GPU is never idle); the static worst-case reservation admits no AI work here (gap < smallest W_hat), so the comparison with it is degenerate and is not evidence for the dynamic rule"
+    }
+  }
+}
