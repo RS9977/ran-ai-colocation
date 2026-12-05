@@ -98,3 +98,24 @@ def test_rejects_kernel_without_state():
             "    for i in range(N):\n        tl.store(p, 1.0)\n        p += BLOCK\n")
     with pytest.raises(T.UnsupportedKernel, match="no loop-carried state"):
         gen(body)
+
+
+LLM_KERNELS = open(os.path.join(ROOT, "llm", "kernels.py")).read()
+
+
+def test_llm_linear_classification():
+    src, info = T.transform_source(LLM_KERNELS, "linear_kernel")
+    assert info["induction"] == ["w_ptrs", "x_ptrs"]
+    assert info["state"] == ["acc"]
+    assert "HAS_BIAS" in src                      # epilogue (bias) kept as written
+    ast.parse(src)
+
+
+def test_llm_causal_attention_classification():
+    src, info = T.transform_source(LLM_KERNELS, "attn_causal_kernel")
+    assert sorted(info["state"]) == ["acc", "l_i", "m_i"]
+    assert info["induction"] == ["k_ptrs", "v_ptrs"]
+    assert info["grid_axes"] == [0, 1]
+    # the causal loop bound depends on the query block: computed per tile
+    assert "_yp_niter = tl.cdiv((hi) - (0), BLOCK_N)" in src
+    assert "kv_n" not in info["state"]            # assigned in the loop, not carried

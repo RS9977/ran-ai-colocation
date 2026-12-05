@@ -1,0 +1,777 @@
+{
+ "env": {
+  "gpu": "NVIDIA L40S",
+  "sms": 142,
+  "driver_and_max_sm_clock": "610.57.04, 2520 MHz\n610.57.04, 2520 MHz\n610.57.04, 2520 MHz\n610.57.04, 2520 MHz",
+  "torch": "2.14.1+cu126",
+  "triton": "3.8.0",
+  "cuda": "12.6",
+  "python": "3.12.4"
+ },
+ "linear": [
+  {
+   "op": "qkv",
+   "M": 512,
+   "N": 2048,
+   "K": 1536,
+   "cublas_gpu_us": 18.425600230693817,
+   "cublas_host_us": 6.142,
+   "128x128_L1": {
+    "gpu_us": 28.006398677825928,
+    "host_bind_start_us": 54.61,
+    "host_launch_us": 26.409,
+    "tiles": 64
+   },
+   "128x128_k4": {
+    "gpu_us": 38.29759955406189,
+    "host_bind_start_us": 53.209,
+    "host_launch_us": 25.984,
+    "tiles": 64
+   },
+   "64x128_L1": {
+    "gpu_us": 22.74080067873001,
+    "host_bind_start_us": 53.647,
+    "host_launch_us": 25.848,
+    "tiles": 128
+   },
+   "64x128_k4": {
+    "gpu_us": 32.05119967460632,
+    "host_bind_start_us": 53.176,
+    "host_launch_us": 28.702,
+    "tiles": 128
+   },
+   "128x64_L1": {
+    "gpu_us": 22.63679951429367,
+    "host_bind_start_us": 53.712,
+    "host_launch_us": 26.232,
+    "tiles": 128
+   },
+   "128x64_k4": {
+    "gpu_us": 31.18079900741577,
+    "host_bind_start_us": 53.754,
+    "host_launch_us": 25.59,
+    "tiles": 128
+   },
+   "64x64_L1": {
+    "gpu_us": 27.955201268196106,
+    "host_bind_start_us": 54.199,
+    "host_launch_us": 25.589,
+    "tiles": 256
+   },
+   "64x64_k4": {
+    "gpu_us": 36.96640133857727,
+    "host_bind_start_us": 53.751,
+    "host_launch_us": 25.39,
+    "tiles": 256
+   }
+  },
+  {
+   "op": "o",
+   "M": 512,
+   "N": 1536,
+   "K": 1536,
+   "cublas_gpu_us": 15.729600191116333,
+   "cublas_host_us": 6.007,
+   "128x128_L1": {
+    "gpu_us": 27.54560112953186,
+    "host_bind_start_us": 53.538,
+    "host_launch_us": 25.938,
+    "tiles": 48
+   },
+   "128x128_k4": {
+    "gpu_us": 38.34879994392395,
+    "host_bind_start_us": 52.328,
+    "host_launch_us": 25.285,
+    "tiles": 48
+   },
+   "64x128_L1": {
+    "gpu_us": 21.289600431919098,
+    "host_bind_start_us": 52.046,
+    "host_launch_us": 25.084,
+    "tiles": 96
+   },
+   "64x128_k4": {
+    "gpu_us": 30.566400289535522,
+    "host_bind_start_us": 51.645,
+    "host_launch_us": 25.261,
+    "tiles": 96
+   },
+   "128x64_L1": {
+    "gpu_us": 21.247999370098114,
+    "host_bind_start_us": 51.504,
+    "host_launch_us": 25.047,
+    "tiles": 96
+   },
+   "128x64_k4": {
+    "gpu_us": 30.107200145721436,
+    "host_bind_start_us": 51.751,
+    "host_launch_us": 25.213,
+    "tiles": 96
+   },
+   "64x64_L1": {
+    "gpu_us": 26.041600108146667,
+    "host_bind_start_us": 51.338,
+    "host_launch_us": 26.086,
+    "tiles": 192
+   },
+   "64x64_k4": {
+    "gpu_us": 34.7135990858078,
+    "host_bind_start_us": 51.652,
+    "host_launch_us": 25.326,
+    "tiles": 192
+   }
+  },
+  {
+   "op": "gate_up",
+   "M": 512,
+   "N": 17920,
+   "K": 1536,
+   "cublas_gpu_us": 114.53440189361572,
+   "cublas_host_us": 6.522,
+   "128x128_L1": {
+    "gpu_us": 126.77119970321655,
+    "host_bind_start_us": 51.896,
+    "host_launch_us": 25.381,
+    "tiles": 560
+   },
+   "128x128_k4": {
+    "gpu_us": 153.54880094528198,
+    "host_bind_start_us": 50.853,
+    "host_launch_us": 24.944,
+    "tiles": 560
+   },
+   "64x128_L1": {
+    "gpu_us": 150.17919540405273,
+    "host_bind_start_us": 51.479,
+    "host_launch_us": 25.034,
+    "tiles": 1120
+   },
+   "64x128_k4": {
+    "gpu_us": 213.91360759735107,
+    "host_bind_start_us": 51.146,
+    "host_launch_us": 25.355,
+    "tiles": 1120
+   },
+   "128x64_L1": {
+    "gpu_us": 150.37440061569214,
+    "host_bind_start_us": 52.016,
+    "host_launch_us": 24.989,
+    "tiles": 1120
+   },
+   "128x64_k4": {
+    "gpu_us": 214.78400230407715,
+    "host_bind_start_us": 52.809,
+    "host_launch_us": 25.12,
+    "tiles": 1120
+   },
+   "64x64_L1": {
+    "gpu_us": 186.36800050735474,
+    "host_bind_start_us": 51.082,
+    "host_launch_us": 25.315,
+    "tiles": 2240
+   },
+   "64x64_k4": {
+    "gpu_us": 259.4304084777832,
+    "host_bind_start_us": 50.84,
+    "host_launch_us": 25.027,
+    "tiles": 2240
+   }
+  },
+  {
+   "op": "down",
+   "M": 512,
+   "N": 1536,
+   "K": 8960,
+   "cublas_gpu_us": 64.40960168838501,
+   "cublas_host_us": 7.604,
+   "128x128_L1": {
+    "gpu_us": 123.90240430831909,
+    "host_bind_start_us": 51.353,
+    "host_launch_us": 25.312,
+    "tiles": 48
+   },
+   "128x128_k4": {
+    "gpu_us": 181.0431957244873,
+    "host_bind_start_us": 50.961,
+    "host_launch_us": 24.79,
+    "tiles": 48
+   },
+   "64x128_L1": {
+    "gpu_us": 96.15359902381897,
+    "host_bind_start_us": 50.601,
+    "host_launch_us": 25.11,
+    "tiles": 96
+   },
+   "64x128_k4": {
+    "gpu_us": 136.3968014717102,
+    "host_bind_start_us": 50.361,
+    "host_launch_us": 25.17,
+    "tiles": 96
+   },
+   "128x64_L1": {
+    "gpu_us": 95.12959718704224,
+    "host_bind_start_us": 50.371,
+    "host_launch_us": 24.805,
+    "tiles": 96
+   },
+   "128x64_k4": {
+    "gpu_us": 134.75840091705322,
+    "host_bind_start_us": 50.521,
+    "host_launch_us": 25.102,
+    "tiles": 96
+   },
+   "64x64_L1": {
+    "gpu_us": 131.22559785842896,
+    "host_bind_start_us": 51.003,
+    "host_launch_us": 28.265,
+    "tiles": 192
+   },
+   "64x64_k4": {
+    "gpu_us": 169.6287989616394,
+    "host_bind_start_us": 53.679,
+    "host_launch_us": 25.856,
+    "tiles": 192
+   }
+  },
+  {
+   "op": "qkv",
+   "M": 2048,
+   "N": 2048,
+   "K": 1536,
+   "cublas_gpu_us": 52.028799057006836,
+   "cublas_host_us": 7.287,
+   "128x128_L1": {
+    "gpu_us": 63.59360218048096,
+    "host_bind_start_us": 50.922,
+    "host_launch_us": 27.568,
+    "tiles": 256
+   },
+   "128x128_k4": {
+    "gpu_us": 78.74559760093689,
+    "host_bind_start_us": 50.324,
+    "host_launch_us": 26.463,
+    "tiles": 256
+   },
+   "64x128_L1": {
+    "gpu_us": 76.59519910812378,
+    "host_bind_start_us": 51.656,
+    "host_launch_us": 27.716,
+    "tiles": 512
+   },
+   "64x128_k4": {
+    "gpu_us": 106.29119873046875,
+    "host_bind_start_us": 50.556,
+    "host_launch_us": 24.804,
+    "tiles": 512
+   },
+   "128x64_L1": {
+    "gpu_us": 75.67359805107117,
+    "host_bind_start_us": 50.498,
+    "host_launch_us": 24.59,
+    "tiles": 512
+   },
+   "128x64_k4": {
+    "gpu_us": 106.54720067977905,
+    "host_bind_start_us": 50.238,
+    "host_launch_us": 24.862,
+    "tiles": 512
+   },
+   "64x64_L1": {
+    "gpu_us": 92.40000247955322,
+    "host_bind_start_us": 50.324,
+    "host_launch_us": 24.836,
+    "tiles": 1024
+   },
+   "64x64_k4": {
+    "gpu_us": 127.21120119094849,
+    "host_bind_start_us": 50.124,
+    "host_launch_us": 24.976,
+    "tiles": 1024
+   }
+  },
+  {
+   "op": "o",
+   "M": 2048,
+   "N": 1536,
+   "K": 1536,
+   "cublas_gpu_us": 57.9584002494812,
+   "cublas_host_us": 6.086,
+   "128x128_L1": {
+    "gpu_us": 57.80479907989502,
+    "host_bind_start_us": 50.51,
+    "host_launch_us": 24.95,
+    "tiles": 192
+   },
+   "128x128_k4": {
+    "gpu_us": 73.36959838867188,
+    "host_bind_start_us": 50.552,
+    "host_launch_us": 24.915,
+    "tiles": 192
+   },
+   "64x128_L1": {
+    "gpu_us": 58.40799808502197,
+    "host_bind_start_us": 50.682,
+    "host_launch_us": 25.182,
+    "tiles": 384
+   },
+   "64x128_k4": {
+    "gpu_us": 81.20319843292236,
+    "host_bind_start_us": 50.2,
+    "host_launch_us": 25.052,
+    "tiles": 384
+   },
+   "128x64_L1": {
+    "gpu_us": 59.13599729537964,
+    "host_bind_start_us": 50.36,
+    "host_launch_us": 24.696,
+    "tiles": 384
+   },
+   "128x64_k4": {
+    "gpu_us": 81.80800080299377,
+    "host_bind_start_us": 49.894,
+    "host_launch_us": 24.54,
+    "tiles": 384
+   },
+   "64x64_L1": {
+    "gpu_us": 71.06559872627258,
+    "host_bind_start_us": 50.397,
+    "host_launch_us": 24.939,
+    "tiles": 768
+   },
+   "64x64_k4": {
+    "gpu_us": 97.6207971572876,
+    "host_bind_start_us": 50.376,
+    "host_launch_us": 24.708,
+    "tiles": 768
+   }
+  },
+  {
+   "op": "gate_up",
+   "M": 2048,
+   "N": 17920,
+   "K": 1536,
+   "cublas_gpu_us": 469.5040225982666,
+   "cublas_host_us": 6.37,
+   "128x128_L1": {
+    "gpu_us": 516.7791843414307,
+    "host_bind_start_us": 50.908,
+    "host_launch_us": 24.939,
+    "tiles": 2240
+   },
+   "128x128_k4": {
+    "gpu_us": 622.7024078369141,
+    "host_bind_start_us": 50.097,
+    "host_launch_us": 24.659,
+    "tiles": 2240
+   },
+   "64x128_L1": {
+    "gpu_us": 609.2800140380859,
+    "host_bind_start_us": 50.587,
+    "host_launch_us": 24.603,
+    "tiles": 4480
+   },
+   "64x128_k4": {
+    "gpu_us": 843.1103706359863,
+    "host_bind_start_us": 50.45,
+    "host_launch_us": 24.649,
+    "tiles": 4480
+   },
+   "128x64_L1": {
+    "gpu_us": 622.1695899963379,
+    "host_bind_start_us": 50.262,
+    "host_launch_us": 24.727,
+    "tiles": 4480
+   },
+   "128x64_k4": {
+    "gpu_us": 859.3791961669922,
+    "host_bind_start_us": 49.942,
+    "host_launch_us": 24.462,
+    "tiles": 4480
+   },
+   "64x64_L1": {
+    "gpu_us": 731.8528175354004,
+    "host_bind_start_us": 50.134,
+    "host_launch_us": 24.685,
+    "tiles": 8960
+   },
+   "64x64_k4": {
+    "gpu_us": 1010.7392311096191,
+    "host_bind_start_us": 51.799,
+    "host_launch_us": 24.83,
+    "tiles": 8960
+   }
+  },
+  {
+   "op": "down",
+   "M": 2048,
+   "N": 1536,
+   "K": 8960,
+   "cublas_gpu_us": 229.99041080474854,
+   "cublas_host_us": 7.809,
+   "128x128_L1": {
+    "gpu_us": 282.93120861053467,
+    "host_bind_start_us": 50.116,
+    "host_launch_us": 25.019,
+    "tiles": 192
+   },
+   "128x128_k4": {
+    "gpu_us": 383.9071989059448,
+    "host_bind_start_us": 50.407,
+    "host_launch_us": 24.712,
+    "tiles": 192
+   },
+   "64x128_L1": {
+    "gpu_us": 288.5472059249878,
+    "host_bind_start_us": 50.028,
+    "host_launch_us": 24.774,
+    "tiles": 384
+   },
+   "64x128_k4": {
+    "gpu_us": 403.60960960388184,
+    "host_bind_start_us": 50.237,
+    "host_launch_us": 24.567,
+    "tiles": 384
+   },
+   "128x64_L1": {
+    "gpu_us": 290.15040397644043,
+    "host_bind_start_us": 50.597,
+    "host_launch_us": 24.757,
+    "tiles": 384
+   },
+   "128x64_k4": {
+    "gpu_us": 402.8927803039551,
+    "host_bind_start_us": 50.73,
+    "host_launch_us": 24.966,
+    "tiles": 384
+   },
+   "64x64_L1": {
+    "gpu_us": 376.4224052429199,
+    "host_bind_start_us": 50.771,
+    "host_launch_us": 24.936,
+    "tiles": 768
+   },
+   "64x64_k4": {
+    "gpu_us": 508.4752082824707,
+    "host_bind_start_us": 50.049,
+    "host_launch_us": 24.904,
+    "tiles": 768
+   }
+  },
+  {
+   "op": "qkv",
+   "M": 8192,
+   "N": 2048,
+   "K": 1536,
+   "cublas_gpu_us": 218.26560497283936,
+   "cublas_host_us": 6.713,
+   "128x128_L1": {
+    "gpu_us": 227.27680206298828,
+    "host_bind_start_us": 50.779,
+    "host_launch_us": 24.7,
+    "tiles": 1024
+   },
+   "128x128_k4": {
+    "gpu_us": 289.4335985183716,
+    "host_bind_start_us": 50.009,
+    "host_launch_us": 24.954,
+    "tiles": 1024
+   },
+   "64x128_L1": {
+    "gpu_us": 263.9872074127197,
+    "host_bind_start_us": 50.529,
+    "host_launch_us": 24.535,
+    "tiles": 2048
+   },
+   "64x128_k4": {
+    "gpu_us": 388.13440799713135,
+    "host_bind_start_us": 51.325,
+    "host_launch_us": 24.875,
+    "tiles": 2048
+   },
+   "128x64_L1": {
+    "gpu_us": 264.08960819244385,
+    "host_bind_start_us": 50.78,
+    "host_launch_us": 24.902,
+    "tiles": 2048
+   },
+   "128x64_k4": {
+    "gpu_us": 390.80960750579834,
+    "host_bind_start_us": 50.327,
+    "host_launch_us": 24.813,
+    "tiles": 2048
+   },
+   "64x64_L1": {
+    "gpu_us": 329.09440994262695,
+    "host_bind_start_us": 50.371,
+    "host_launch_us": 25.053,
+    "tiles": 4096
+   },
+   "64x64_k4": {
+    "gpu_us": 466.0736083984375,
+    "host_bind_start_us": 50.15,
+    "host_launch_us": 24.679,
+    "tiles": 4096
+   }
+  },
+  {
+   "op": "o",
+   "M": 8192,
+   "N": 1536,
+   "K": 1536,
+   "cublas_gpu_us": 162.3039960861206,
+   "cublas_host_us": 6.599,
+   "128x128_L1": {
+    "gpu_us": 178.3743977546692,
+    "host_bind_start_us": 50.85,
+    "host_launch_us": 24.817,
+    "tiles": 768
+   },
+   "128x128_k4": {
+    "gpu_us": 219.64800357818604,
+    "host_bind_start_us": 50.234,
+    "host_launch_us": 24.825,
+    "tiles": 768
+   },
+   "64x128_L1": {
+    "gpu_us": 202.9952049255371,
+    "host_bind_start_us": 51.794,
+    "host_launch_us": 24.617,
+    "tiles": 1536
+   },
+   "64x128_k4": {
+    "gpu_us": 288.102388381958,
+    "host_bind_start_us": 50.063,
+    "host_launch_us": 24.896,
+    "tiles": 1536
+   },
+   "128x64_L1": {
+    "gpu_us": 202.39360332489014,
+    "host_bind_start_us": 49.981,
+    "host_launch_us": 24.749,
+    "tiles": 1536
+   },
+   "128x64_k4": {
+    "gpu_us": 294.4000005722046,
+    "host_bind_start_us": 50.699,
+    "host_launch_us": 24.841,
+    "tiles": 1536
+   },
+   "64x64_L1": {
+    "gpu_us": 252.42879390716553,
+    "host_bind_start_us": 50.653,
+    "host_launch_us": 25.139,
+    "tiles": 3072
+   },
+   "64x64_k4": {
+    "gpu_us": 353.52799892425537,
+    "host_bind_start_us": 50.206,
+    "host_launch_us": 24.869,
+    "tiles": 3072
+   }
+  },
+  {
+   "op": "gate_up",
+   "M": 8192,
+   "N": 17920,
+   "K": 1536,
+   "cublas_gpu_us": 1820.5184936523438,
+   "cublas_host_us": 6.353,
+   "128x128_L1": {
+    "gpu_us": 2076.108741760254,
+    "host_bind_start_us": 51.295,
+    "host_launch_us": 24.73,
+    "tiles": 8960
+   },
+   "128x128_k4": {
+    "gpu_us": 2473.9376068115234,
+    "host_bind_start_us": 50.039,
+    "host_launch_us": 24.583,
+    "tiles": 8960
+   },
+   "64x128_L1": {
+    "gpu_us": 2395.2896118164062,
+    "host_bind_start_us": 50.398,
+    "host_launch_us": 24.663,
+    "tiles": 17920
+   },
+   "64x128_k4": {
+    "gpu_us": 3433.6673736572266,
+    "host_bind_start_us": 49.787,
+    "host_launch_us": 24.777,
+    "tiles": 17920
+   },
+   "128x64_L1": {
+    "gpu_us": 2433.7968826293945,
+    "host_bind_start_us": 50.063,
+    "host_launch_us": 24.574,
+    "tiles": 17920
+   },
+   "128x64_k4": {
+    "gpu_us": 3518.463897705078,
+    "host_bind_start_us": 50.238,
+    "host_launch_us": 24.875,
+    "tiles": 17920
+   },
+   "64x64_L1": {
+    "gpu_us": 2921.3695526123047,
+    "host_bind_start_us": 50.599,
+    "host_launch_us": 24.616,
+    "tiles": 35840
+   },
+   "64x64_k4": {
+    "gpu_us": 4104.8065185546875,
+    "host_bind_start_us": 50.581,
+    "host_launch_us": 24.757,
+    "tiles": 35840
+   }
+  },
+  {
+   "op": "down",
+   "M": 8192,
+   "N": 1536,
+   "K": 8960,
+   "cublas_gpu_us": 947.4656105041504,
+   "cublas_host_us": 6.434,
+   "128x128_L1": {
+    "gpu_us": 1012.4848365783691,
+    "host_bind_start_us": 50.633,
+    "host_launch_us": 25.088,
+    "tiles": 768
+   },
+   "128x128_k4": {
+    "gpu_us": 1248.1504440307617,
+    "host_bind_start_us": 50.764,
+    "host_launch_us": 25.066,
+    "tiles": 768
+   },
+   "64x128_L1": {
+    "gpu_us": 1172.428798675537,
+    "host_bind_start_us": 50.458,
+    "host_launch_us": 24.567,
+    "tiles": 1536
+   },
+   "64x128_k4": {
+    "gpu_us": 1521.510410308838,
+    "host_bind_start_us": 50.811,
+    "host_launch_us": 25.06,
+    "tiles": 1536
+   },
+   "128x64_L1": {
+    "gpu_us": 1156.761646270752,
+    "host_bind_start_us": 50.759,
+    "host_launch_us": 24.726,
+    "tiles": 1536
+   },
+   "128x64_k4": {
+    "gpu_us": 1515.4175758361816,
+    "host_bind_start_us": 50.23,
+    "host_launch_us": 24.62,
+    "tiles": 1536
+   },
+   "64x64_L1": {
+    "gpu_us": 1422.2335815429688,
+    "host_bind_start_us": 50.387,
+    "host_launch_us": 24.86,
+    "tiles": 3072
+   },
+   "64x64_k4": {
+    "gpu_us": 1922.4576950073242,
+    "host_bind_start_us": 50.179,
+    "host_launch_us": 24.692,
+    "tiles": 3072
+   }
+  }
+ ],
+ "attn": [
+  {
+   "B": 1,
+   "S": 512,
+   "sdpa_gpu_us": 18.995200097560883,
+   "sdpa_host_us": 21.402,
+   "128x64w8_L1": {
+    "gpu_us": 26.558399200439453,
+    "host_bind_start_us": 58.08
+   },
+   "128x64w8_k4": {
+    "gpu_us": 30.771198868751526,
+    "host_bind_start_us": 59.017
+   },
+   "64x64w4_L1": {
+    "gpu_us": 23.347200453281403,
+    "host_bind_start_us": 57.311
+   },
+   "64x64w4_k4": {
+    "gpu_us": 26.78239941596985,
+    "host_bind_start_us": 57.958
+   },
+   "128x32w8_L1": {
+    "gpu_us": 29.542401432991028,
+    "host_bind_start_us": 57.793
+   },
+   "128x32w8_k4": {
+    "gpu_us": 31.7440003156662,
+    "host_bind_start_us": 58.098
+   }
+  },
+  {
+   "B": 1,
+   "S": 2048,
+   "sdpa_gpu_us": 93.64479780197144,
+   "sdpa_host_us": 12.466,
+   "128x64w8_L1": {
+    "gpu_us": 120.8191990852356,
+    "host_bind_start_us": 57.051
+   },
+   "128x64w8_k4": {
+    "gpu_us": 140.81599712371826,
+    "host_bind_start_us": 56.638
+   },
+   "64x64w4_L1": {
+    "gpu_us": 147.60960340499878,
+    "host_bind_start_us": 57.727
+   },
+   "64x64w4_k4": {
+    "gpu_us": 164.39039707183838,
+    "host_bind_start_us": 58.354
+   },
+   "128x32w8_L1": {
+    "gpu_us": 138.95679712295532,
+    "host_bind_start_us": 57.228
+   },
+   "128x32w8_k4": {
+    "gpu_us": 147.76959419250488,
+    "host_bind_start_us": 57.985
+   }
+  },
+  {
+   "B": 4,
+   "S": 2048,
+   "sdpa_gpu_us": 294.13280487060547,
+   "sdpa_host_us": 12.403,
+   "128x64w8_L1": {
+    "gpu_us": 320.9728002548218,
+    "host_bind_start_us": 66.045
+   },
+   "128x64w8_k4": {
+    "gpu_us": 363.8783931732178,
+    "host_bind_start_us": 58.061
+   },
+   "64x64w4_L1": {
+    "gpu_us": 439.0912055969238,
+    "host_bind_start_us": 57.962
+   },
+   "64x64w4_k4": {
+    "gpu_us": 490.5087947845459,
+    "host_bind_start_us": 57.905
+   },
+   "128x32w8_L1": {
+    "gpu_us": 363.9296054840088,
+    "host_bind_start_us": 56.3
+   },
+   "128x32w8_k4": {
+    "gpu_us": 391.88480377197266,
+    "host_bind_start_us": 57.75
+   }
+  }
+ ]
+}

@@ -4,3 +4,5 @@ __pycache__/
 .yieldpass_generated/
 logs/
 *.pyc
+models/
+.hf/

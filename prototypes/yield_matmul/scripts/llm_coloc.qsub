@@ -1,0 +1,19 @@
+#!/bin/bash -l
+# LLM step 2 (a periodic slot co-located with Qwen2.5 prefill: unmanaged, chunk gate, yield gate) of the yieldable-matmul prototype on one GPU of an SGE batch cluster.
+# Submit from this directory:  qsub -P <project> -l gpu_type=L40S scripts/llm_coloc.qsub [--quick]
+#$ -N yield_llm_coloc
+#$ -l gpus=1
+#$ -l h_rt=02:00:00
+#$ -pe omp 4
+#$ -j y
+#$ -o logs/$JOB_NAME.$JOB_ID.log
+#$ -cwd
+
+set -euo pipefail
+export HF_HUB_OFFLINE=1
+module load python3/3.12.4
+source .venv/bin/activate
+export TRITON_CACHE_DIR="$PWD/.triton_cache"
+echo "host $(hostname)  job ${JOB_ID:-local}  gpu ${CUDA_VISIBLE_DEVICES:-?}"
+nvidia-smi --query-gpu=name,driver_version,clocks.max.sm,temperature.gpu --format=csv
+python bench/run_llm_coloc.py "$@"

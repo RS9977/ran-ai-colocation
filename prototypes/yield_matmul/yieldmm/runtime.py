@@ -59,15 +59,20 @@ class DeviceFlag:
         self._one = torch.ones(1, dtype=torch.int32, pin_memory=True)
         self.side = torch.cuda.Stream(device=device, priority=-1)
         self.compute = compute_stream
+        self.raised = False
 
     def data_ptr(self):
         return self.t.data_ptr()
 
     def set(self, v):
         if v:
+            self.raised = True
             with torch.cuda.stream(self.side):
                 self.t.copy_(self._one, non_blocking=True)
         else:
+            if not self.raised:               # still 0 on the device: nothing to clear
+                return
+            self.raised = False
             self.side.synchronize()          # no stale "raise" may land after the clear
             with torch.cuda.stream(self.compute):
                 self.t.zero_()
