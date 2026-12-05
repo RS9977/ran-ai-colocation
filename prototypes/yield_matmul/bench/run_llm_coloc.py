@@ -17,12 +17,18 @@ stream and feeds the model's ops to a low-priority stream under one of four poli
               they fit.  A check after each stop verifies that every earlier launch ran
               to completion; if one did not (a bound was too small), the pass is redone
               and counted.
+  pre_*       the fully stoppable stream (llm/preempt.py, step 2b): short ops are guarded
+              Triton kernels too, so no bounds are needed.  The host keeps 8 units
+              queued; at the stop point it raises the flag (everything queued drains in
+              microseconds), and after the slot it re-issues every incomplete unit.
 
 Reported per condition: slot response quantiles and misses at T; AI throughput in
 tokens/s, relative to the same backend alone and to cuBLAS alone; yield latency.
 Writes results/<tag>/llm_coloc.json.  Run on a GPU node only.
 """
 import argparse
+import collections
+import gc
 import json
 import os
 import sys
@@ -33,6 +39,7 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
+from llm.preempt import PreemptStream  # noqa: E402
 from llm.qwen import Attention, Linear, Qwen2, load_kernels  # noqa: E402
 from run_stage1 import env_info, q  # noqa: E402
 from run_stage1b import Slot, spin_until, wait_event  # noqa: E402
@@ -40,6 +47,7 @@ from yieldpass import SharedState  # noqa: E402
 
 NS = time.perf_counter_ns
 ROWS = 512                    # chunk gate: rows per linear chunk
+ISSUE_GUARD_NS = 80_000       # stoppable stream: no new issue this close to a stop
 
 
 class Unit:
@@ -344,6 +352,133 @@ def run(cond, slot, n_slots, T_us, feeder, ai, bounds=None, lead_us=0.0, guard_u
     return out
 
 
+class PreFeeder:
+    """Endless units of back-to-back prefill passes through a PreemptStream."""
+
+    def __init__(self, ps, ids):
+        self.ps, self.ids, self.passes = ps, ids, 0
+        self._new()
+
+    def _new(self):
+        self.st = {}
+        self.gen = self.ps.pass_units(self.ids, self.st)
+
+    def next(self):
+        u = next(self.gen, None)
+        if u is None:
+            self.passes += 1
+            self._new()
+            u = next(self.gen)
+        return u
+
+
+def calibrate_pre(pf, ai, n_passes, depth=8):
+    """p50 GPU time per unit key (GPU backlogged), work of one pass, and the alone
+    throughput with the queue kept `depth` units deep."""
+    samples = {}
+    for rep in range(n_passes + 1):
+        p0, evs = pf.passes, []
+        torch.cuda.synchronize()
+        with torch.cuda.stream(ai):
+            torch.cuda._sleep(int(1e9))
+            while pf.passes == p0:
+                u = pf.next()
+                e0 = torch.cuda.Event(enable_timing=True)
+                e1 = torch.cuda.Event(enable_timing=True)
+                e0.record()
+                pf.ps.issue(u)
+                e1.record()
+                evs.append((u.key, e0, e1))
+        torch.cuda.synchronize()
+        if rep:
+            for key, e0, e1 in evs:
+                samples.setdefault(key, []).append(e0.elapsed_time(e1) * 1e3)
+    p50 = {k: float(np.median(v)) for k, v in samples.items()}
+    pass_work = sum(p50[k] for k, _, _ in evs)
+    queue = collections.deque()
+    torch.cuda.synchronize()
+    t0, p0 = NS(), pf.passes
+    with torch.cuda.stream(ai):
+        while pf.passes < p0 + n_passes:
+            while len(queue) >= depth:
+                pf.ps.prune(queue)
+            pf.ps.push(queue, pf.next())
+    torch.cuda.synchronize()
+    return p50, pass_work, n_passes / ((NS() - t0) / 1e9)
+
+
+def run_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=8):
+    ps = pf.ps
+    T = int(T_us * 1000)
+    resp, yl, late, stops, reissued, work = [], [], 0, 0, 0, 0.0
+    host_late, worst = [], []
+    queue = collections.deque()
+    t0 = NS() + 5_000_000
+    k = launched = skipped = 0
+    with torch.cuda.stream(ai):
+        while launched < n_slots:
+            r = t0 + k * T
+            stop_at = r - int(lead_us * 1000)
+            # no new issue within ISSUE_GUARD of the stop point: an issue takes up to
+            # ~70 us of host time and would delay the stop, and the unit would be
+            # stopped at once anyway
+            last_issue = stop_at - ISSUE_GUARD_NS
+            while NS() < stop_at:
+                for u in ps.prune(queue):
+                    work += p50.get(u.key, 0.0)
+                if len(queue) < depth and NS() < last_issue:
+                    ps.push(queue, pf.next())
+            t_req = NS()
+            host_late.append((t_req - stop_at) / 1e3)
+            stopped = ps.raise_stop(queue)
+            t_idle = None
+            while True:
+                now = NS()
+                if t_idle is None and ps.drained(queue):
+                    t_idle = now
+                if now >= r:
+                    break
+            if t_idle is None:
+                late += 1
+            slot.launch()
+            while not slot.ev.query():               # keep timing the drain past the release
+                if t_idle is None and ps.drained(queue):
+                    t_idle = NS()
+            t_done = NS()
+            if t_idle is None:
+                while not ps.drained(queue):
+                    pass
+                t_idle = NS()
+            if stopped:
+                stops += 1
+                yl.append((t_idle - t_req) / 1e3)
+            resp.append((t_done - r) / 1e3)
+            if resp[-1] > 1.5 * slot.alone_us and len(worst) < 200:
+                worst.append(dict(resp_us=resp[-1], drain_us=(t_idle - t_req) / 1e3,
+                                  host_late_us=host_late[-1],
+                                  queued=[u.key for u, _ in queue]))
+            launched += 1
+            k_next = max(k + 1, -(-(t_done - t0) // T))
+            skipped += k_next - k - 1
+            k = k_next
+            if stopped:
+                done, queue = ps.check_and_reissue(queue)
+                reissued += len(queue)
+                for u in done:
+                    work += p50.get(u.key, 0.0)
+    t_end = NS()
+    torch.cuda.synchronize()
+    dur = (t_end - t0) / 1e9
+    resp = np.asarray(resp)
+    pe = work / pass_work
+    return dict(cond=None, period_us=T_us, n=n_slots, lead_us=lead_us,
+                response_us=q(resp, (50, 99, 99.9)), miss_at_T=int((resp > T_us).sum()),
+                skipped_releases=int(skipped), seconds=dur, pass_equiv=pe,
+                passes_per_s=pe / dur, stops=stops, reissued_units=reissued,
+                drain_us=q(yl, (50, 99, 99.9)) if yl else None, ai_not_drained_at_release=late,
+                host_late_us=q(host_late, (50, 99, 99.9)), worst_slots=worst)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=os.path.join(HERE, "..", "models", "Qwen2.5-1.5B"))
@@ -360,7 +495,9 @@ def main():
                workloads=[])
     n = 1000 if args.quick else 5000
     # leads from the quick run's stop latencies (p99: L1 111 us, k16 80 us, k4 40 us)
-    yields = [("yield_L1", None, 150.0), ("yield_k4", 4, 60.0), ("yield_k16", 16, 100.0)]
+    yields = [("yield_k4", 4, 60.0)]
+    # the lead covers the running kernel's stop plus the queued kernels' exits
+    pres = [("pre_L1", None, 200.0), ("pre_k4", 4, 100.0), ("pre_k16", 16, 140.0)]
     for B, S in ([(1, 2048)] if args.quick else [(1, 2048), (4, 2048)]):
         ids = torch.randint(0, 150000, (B, S), device="cuda")
         wl = dict(B=B, S=S, tokens_per_pass=B * S, runs=[], bounds={}, alone_passes_per_s={},
@@ -369,6 +506,15 @@ def main():
             feeders = {"torch": Feeder(model, ids, "torch"), "chunk": Feeder(model, ids, "chunk")}
             for name, poll, _ in yields:
                 feeders[name] = Feeder(model, ids, "yield", kernels, shared, poll)
+            pfs = {nm: PreFeeder(PreemptStream(model, kernels, ai, poll_every=p), ids)
+                   for nm, p, _ in pres}
+            pre_cal = {}
+            for nm, pf in pfs.items():
+                p50, pw, pps = calibrate_pre(pf, ai, 2 if args.quick else 5)
+                pre_cal[nm] = (p50, pw)
+                wl["alone_passes_per_s"][nm] = pps
+                wl["pass_work_us"][nm] = pw
+                print(f"B={B} S={S} {nm}: alone {pps * B * S:,.0f} tok/s", flush=True)
             for name, f in feeders.items():
                 b, pps, pw = calibrate(f, ai, 2 if args.quick else 5)
                 wl["bounds"][name], wl["alone_passes_per_s"][name] = b, pps
@@ -379,10 +525,19 @@ def main():
                 slot = Slot(slot_us, hi)
                 plan = [("alone", "torch", 0.0), ("free", "torch", 0.0),
                         ("chunk_gate", "chunk", 0.0)] + [(nm, nm, ld) for nm, _, ld in yields]
+                plan += [(nm, nm, ld) for nm, _, ld in pres]
                 for cond, fname, lead in plan:
-                    f = feeders[fname]
-                    r = run(cond, slot, n, T_us, f, ai, bounds=wl["bounds"][fname],
-                            lead_us=lead, shared=shared, pass_work=wl["pass_work_us"][fname])
+                    gc.collect()
+                    gc.disable()                 # no collector pauses inside the timed loop
+                    if cond.startswith("pre_"):
+                        r = run_pre(slot, n, T_us, pfs[cond], ai, lead, *pre_cal[cond])
+                        r["cond"] = cond
+                    else:
+                        f = feeders[fname]
+                        r = run(cond, slot, n, T_us, f, ai, bounds=wl["bounds"][fname],
+                                lead_us=lead, shared=shared,
+                                pass_work=wl["pass_work_us"][fname])
+                    gc.enable()
                     r["backend"] = fname
                     r["slot_alone_graph_us"] = slot.alone_us
                     r["tokens_per_s"] = r["passes_per_s"] * B * S

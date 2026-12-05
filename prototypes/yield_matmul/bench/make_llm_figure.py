@@ -1,0 +1,76 @@
+"""LLM co-location figure (step 2 and 2b) from the committed result file (CPU only).
+
+    python bench/make_llm_figure.py   ->  results/llm_coloc.png
+"""
+import json
+import os
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+from make_figure import CHUNK, FREE, INK, INK2, REF, RES, YIELD, hbars  # noqa: E402
+from matplotlib.patches import Patch  # noqa: E402
+
+COLOC = os.path.join(RES, "NVIDIA_L40S-20261205-155550", "llm_coloc.json")
+ROWS = [("free", "Unmanaged", FREE), ("chunk_gate", "Chunk gate", CHUNK),
+        ("yield_k4", "Yield gate, host-gated", REF),
+        ("pre_L1", "Stoppable stream, L1", YIELD), ("pre_k16", "Stoppable stream, k16", YIELD),
+        ("pre_k4", "Stoppable stream, k4", YIELD)]
+
+
+def managed(miss):
+    m = max(v for c, v in miss.items() if c != "free")
+    return "0 in every managed condition" if m == 0 else f"at most {m} managed"
+
+
+def main():
+    with open(COLOC) as f:
+        d = json.load(f)
+    w = next(x for x in d["workloads"] if x["B"] == 4)
+    fig, axes = plt.subplots(2, 2, figsize=(14, 8.6))
+    fig.subplots_adjust(left=0.17, right=0.975, top=0.76, bottom=0.08, wspace=0.62,
+                        hspace=0.62)
+    fig.suptitle("A periodic slot next to real LLM prefill (Qwen2.5-1.5B, 4 x 2048 tokens, "
+                 "NVIDIA L40S)", x=0.015, ha="left", fontsize=14, fontweight="bold", color=INK)
+    fig.text(0.015, 0.915,
+             "5,000 slots per condition. AI throughput is relative to cuBLAS/SDPA prefill "
+             f"alone ({w['alone_passes_per_s']['torch'] * w['tokens_per_pass']:,.0f} tokens/s)."
+             "\nHost-gated: ops admitted by duration bounds, only the op crossing the stop "
+             "point is paused. Stoppable stream: every op checks the stop flag, nothing is "
+             "predicted.", ha="left", va="top", color=INK2, fontsize=9.5)
+    fig.legend(handles=[Patch(color=FREE, label="AI not managed"),
+                        Patch(color=CHUNK, label="chunk gate (offline duration bounds)"),
+                        Patch(color=REF, label="yield gate, host-gated (step 2)"),
+                        Patch(color=YIELD, label="stoppable op stream (step 2b)")],
+               loc="upper left", bbox_to_anchor=(0.012, 0.865), ncol=4, frameon=False,
+               fontsize=9.5, handlelength=1.2)
+    for i, T in enumerate((1000.0, 500.0)):
+        runs = {r["cond"]: r for r in w["runs"] if r["period_us"] == T}
+        alone = runs["alone"]["response_us"]["p99.9"]
+        labels = [n for _, n, _ in ROWS]
+        cols = [c for _, _, c in ROWS]
+        ax = axes[i, 0]
+        vals = [runs[c]["response_us"]["p99.9"] for c, _, _ in ROWS]
+        mx = [runs[c]["response_us"]["max"] for c, _, _ in ROWS]
+        hbars(ax, labels, vals, cols, lambda v: f"{v:,.0f}", log=True, maxes=mx,
+              xlim=(60, 3e5))
+        ax.axvline(alone, color=REF, linestyle=":", linewidth=1.5)
+        ax.axvline(T, color=INK, linestyle="--", linewidth=1.2)
+        miss = {c: runs[c]["miss_at_T"] for c, _, _ in ROWS}
+        ax.set_xlabel(f"slot response time, p99.9 (µs, log)\n"
+                      f"dotted: slot alone ({alone:.0f} µs)   dashed: deadline T")
+        ax.set_title(f"({'ac'[i]}) Slot latency, T = {T / 1000:g} ms\n"
+                     f"      misses: {miss['free']:,} unmanaged; {managed(miss)}")
+        ax = axes[i, 1]
+        vals = [100 * runs[c]["frac_of_cublas_alone"] for c, _, _ in ROWS]
+        hbars(ax, labels, vals, cols, lambda v: f"{v:.0f} %", xlim=(0, 120))
+        ax.set_xlabel("AI prefill throughput kept (% of cuBLAS alone)")
+        ax.set_title(f"({'bd'[i]}) The price in AI throughput, T = {T / 1000:g} ms")
+    out = os.path.join(RES, "llm_coloc.png")
+    fig.savefig(out, dpi=150)
+    print("wrote", os.path.relpath(out))
+
+
+if __name__ == "__main__":
+    main()

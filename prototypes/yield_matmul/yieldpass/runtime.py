@@ -58,8 +58,9 @@ class Yieldable:
         return getattr(mod, info["kernel"]), path
 
     def bind(self, grid, *args, poll_every=4, programs=None, stream=None, shared=None,
-             **kwargs):
-        return YieldLaunch(self, grid, args, kwargs, poll_every, programs, stream, shared)
+             ctrl=None, **kwargs):
+        """ctrl: optional (counter, done) int32 pair, already zero, owned by the caller."""
+        return YieldLaunch(self, grid, args, kwargs, poll_every, programs, stream, shared, ctrl)
 
 
 class SharedState:
@@ -85,14 +86,17 @@ class SharedState:
         self.flag = DeviceFlag(device, stream)
         # True while a launch may have saved state that was never resumed; a launch that
         # ran to completion leaves every resume record at -1, so the next start() need
-        # not reset them
+        # not reset them.  A scheduler that always resumes what it stopped turns the reset
+        # off: a start() queued behind a launch that is stopped again would erase its state
         self.dirty = False
+        self.reset_redo = True
 
 
 class YieldLaunch:
     """One grid's worth of work that can be stopped and resumed any number of times."""
 
-    def __init__(self, yk, grid, args, kwargs, poll_every, programs, stream, shared=None):
+    def __init__(self, yk, grid, args, kwargs, poll_every, programs, stream, shared=None,
+                 ctrl=None):
         self.yk, self.args, self.kwargs = yk, args, dict(kwargs)
         grid = tuple(grid) + (1,) * (3 - len(grid))
         self.g0, self.g1 = int(grid[0]), int(grid[1])
@@ -111,9 +115,12 @@ class YieldLaunch:
             assert shared.scratch.numel() >= self.programs * self.scratch_stride, "scratch"
             for k in ("redo", "redo_k", "scratch", "flag"):
                 setattr(self, k, getattr(shared, k))
-            self.row = shared.next_row
-            shared.next_row = (shared.next_row + 1) % shared.RING
-            self.ctrl = shared.ctrl[self.row]
+            self.prezeroed = ctrl is not None
+            if ctrl is None:
+                self.row = shared.next_row
+                shared.next_row = (shared.next_row + 1) % shared.RING
+                ctrl = shared.ctrl[self.row]
+            self.ctrl = ctrl
             self.counter, self.done = self.ctrl[0:1], self.ctrl[1:2]
             return
         self.programs = programs or torch.cuda.get_device_properties(dev).multi_processor_count
@@ -141,8 +148,9 @@ class YieldLaunch:
         sh = self.shared
         with _on(self.stream):
             if sh is not None:
-                self.ctrl.zero_()                  # counter and done in one kernel
-                if sh.dirty:
+                if not self.prezeroed:
+                    self.ctrl.zero_()              # counter and done in one kernel
+                if sh.dirty and sh.reset_redo:
                     self.redo.fill_(-1)
                     sh.dirty = False
             else:

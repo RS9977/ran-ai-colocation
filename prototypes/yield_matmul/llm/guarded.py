@@ -1,0 +1,109 @@
+"""The LLM's short ops as stoppable Triton kernels (LLM step 2b).
+
+Each program first reads the stop flag (the same device flag the yieldable kernels
+poll, reduced so that all warps agree). If it is raised, the program exits without
+doing anything. Otherwise, unless its own "done" mark is already set by an earlier
+launch, it does its rows, sets its mark and adds 1 to the op's done counter. The op is
+complete when the counter equals the number of programs.
+
+A stopped op is launched again with the same marks, so only the programs that did not
+run do their rows: an op longer than the window between two slots still progresses.
+Every kernel writes out of place, so inputs are never overwritten. The arithmetic follows
+the PyTorch / Hugging Face bf16 code: each rounding to bf16 happens where PyTorch rounds.
+"""
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def _go(flag_ptr):
+    f = tl.load(flag_ptr + tl.zeros([128], dtype=tl.int32), volatile=True)
+    return tl.max(f, 0) == 0
+
+
+@triton.jit
+def resnorm_kernel(h_ptr, d_ptr, w_ptr, hout_ptr, x_ptr, M, N, eps, flag_ptr, done_ptr,
+                   pdone_ptr, HAS_D: tl.constexpr, ROWS: tl.constexpr, BLOCK: tl.constexpr):
+    """hout = h + d (if HAS_D); x = rmsnorm(hout) * w, for ROWS rows per program."""
+    pid = tl.program_id(0)
+    if _go(flag_ptr) & (tl.load(pdone_ptr + pid, volatile=True) == 0):
+        cols = tl.arange(0, BLOCK)
+        m = cols < N
+        w = tl.load(w_ptr + cols, mask=m, other=0.0)
+        for i in range(ROWS):
+            row = pid * ROWS + i
+            if row < M:
+                h = tl.load(h_ptr + row * N + cols, mask=m, other=0.0)
+                if HAS_D:
+                    d = tl.load(d_ptr + row * N + cols, mask=m, other=0.0)
+                    h = (h.to(tl.float32) + d.to(tl.float32)).to(h_ptr.dtype.element_ty)
+                    tl.store(hout_ptr + row * N + cols, h, mask=m)
+                hf = h.to(tl.float32)
+                var = tl.sum(hf * hf, 0) / N
+                n = (hf * tl.rsqrt(var + eps)).to(h_ptr.dtype.element_ty)
+                x = (w.to(tl.float32) * n.to(tl.float32)).to(h_ptr.dtype.element_ty)
+                tl.store(x_ptr + row * N + cols, x, mask=m)
+        tl.store(pdone_ptr + pid, 1)
+        tl.atomic_add(done_ptr, 1)
+
+
+@triton.jit
+def rope_kernel(qkv_ptr, cos_ptr, sin_ptr, q_ptr, k_ptr, M, S, H, HKV, stride_qkv,
+                flag_ptr, done_ptr, pdone_ptr, D: tl.constexpr, NH: tl.constexpr,
+                ROWS: tl.constexpr):
+    """q, k = rotary(q, k) for ROWS tokens per program; q, k taken from the fused QKV
+    output. Follows HF: q*cos and rotate_half(q)*sin are each rounded, then added."""
+    pid = tl.program_id(0)
+    if _go(flag_ptr) & (tl.load(pdone_ptr + pid, volatile=True) == 0):
+        hh = tl.arange(0, NH)[:, None]
+        dd = tl.arange(0, D // 2)[None, :]
+        mh = hh < H + HKV
+        for i in range(ROWS):
+            t = pid * ROWS + i
+            if t < M:
+                pos = t % S
+                base = qkv_ptr + t * stride_qkv + hh * D
+                x1 = tl.load(base + dd, mask=mh, other=0.0)
+                x2 = tl.load(base + D // 2 + dd, mask=mh, other=0.0)
+                c = tl.load(cos_ptr + pos * D + dd)
+                s = tl.load(sin_ptr + pos * D + dd)
+                ty = x1.dtype
+                a1 = (x1.to(tl.float32) * c.to(tl.float32)).to(ty).to(tl.float32)
+                b1 = (-x2.to(tl.float32) * s.to(tl.float32)).to(ty).to(tl.float32)
+                a2 = (x2.to(tl.float32) * c.to(tl.float32)).to(ty).to(tl.float32)
+                b2 = (x1.to(tl.float32) * s.to(tl.float32)).to(ty).to(tl.float32)
+                o1 = (a1 + b1).to(ty)
+                o2 = (a2 + b2).to(ty)
+                isq = hh < H
+                qo = q_ptr + t * H * D + hh * D + dd
+                tl.store(qo, o1, mask=isq)
+                tl.store(qo + D // 2, o2, mask=isq)
+                isk = (hh >= H) & mh
+                ko = k_ptr + t * HKV * D + (hh - H) * D + dd
+                tl.store(ko, o1, mask=isk)
+                tl.store(ko + D // 2, o2, mask=isk)
+        tl.store(pdone_ptr + pid, 1)
+        tl.atomic_add(done_ptr, 1)
+
+
+@triton.jit
+def act_kernel(gu_ptr, a_ptr, M, inter, stride_gu, flag_ptr, done_ptr, pdone_ptr,
+               ROWS: tl.constexpr, BLOCK: tl.constexpr):
+    """a = silu(gate) * up, with gate and up the two halves of the fused projection."""
+    pid = tl.program_id(0)
+    cb = tl.program_id(1)
+    p = pid * tl.num_programs(1) + cb
+    if _go(flag_ptr) & (tl.load(pdone_ptr + p, volatile=True) == 0):
+        c = cb * BLOCK + tl.arange(0, BLOCK)
+        m = c < inter
+        for i in range(ROWS):
+            r = pid * ROWS + i
+            if r < M:
+                g = tl.load(gu_ptr + r * stride_gu + c, mask=m, other=0.0)
+                u = tl.load(gu_ptr + r * stride_gu + inter + c, mask=m, other=0.0)
+                gf = g.to(tl.float32)
+                sg = (gf * tl.sigmoid(gf)).to(g.dtype)
+                tl.store(a_ptr + r * inter + c,
+                         (sg.to(tl.float32) * u.to(tl.float32)).to(g.dtype), mask=m)
+        tl.store(pdone_ptr + p, 1)
+        tl.atomic_add(done_ptr, 1)

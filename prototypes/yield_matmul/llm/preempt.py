@@ -1,0 +1,292 @@
+"""LLM step 2b: the whole op stream of a prefill pass can be stopped at any moment.
+
+Every unit is one launch:
+  long  : a yieldable kernel (projections, attention, LM-head parts); on a stop it saves
+          its state and is resumed later
+  short : a guarded Triton kernel (llm/guarded.py); on a stop its programs exit, and it
+          is run again (it writes out of place)
+  torch : the embedding gather, which reads only the token ids and is always complete
+
+Each unit owns its counters, zeroed when it is first issued: (tile counter, tiles done)
+for a long op; (programs done, one mark per program) for a short op. They are kept when
+the unit is re-issued, so a re-issued unit continues; nothing is ever reset under a
+live unit. After a stop the host gathers the done counts of the queued units with one
+copy and re-issues, in order, every unit that is not complete. No duration bounds are
+needed.
+"""
+import collections
+
+import torch
+import triton
+
+from yieldpass import SharedState
+
+from .guarded import act_kernel, resnorm_kernel, rope_kernel
+from .qwen import ATT_CFG, LIN_CFG, LIN_CFG_SMALL_M, SMALL_M
+
+SHORT_ROWS = 4
+
+
+class Unit:
+    __slots__ = ("key", "kind", "issue_fn", "launch", "done", "target", "relaunch")
+
+    def __init__(self, key, kind):
+        self.key, self.kind = key, kind
+        self.launch = self.done = self.target = self.relaunch = None
+
+
+class PreemptStream:
+    def __init__(self, model, kernels, stream, poll_every=None, lm_head_parts=8):
+        self.m, self.k, self.stream, self.poll = model, kernels, stream, poll_every
+        dev = torch.device("cuda")
+        self.shared = SharedState(dev, stream)
+        self.shared.reset_redo = False
+        self.flag = self.shared.flag
+        self.parts = lm_head_parts
+        self._rope = {}
+
+    def zeros(self, n):
+        return torch.zeros(n, dtype=torch.int32, device="cuda")
+
+    # ---- issuing
+    def issue(self, u):
+        u.issue_fn(u)
+
+    def reissue(self, u):
+        if u.kind == "long":
+            u.launch._launch()                 # continues where it stopped
+        elif u.kind == "short":
+            u.relaunch()                       # programs already done skip their rows
+        else:
+            u.issue_fn(u)
+
+    # ---- unit builders
+    # issue functions take the unit as an argument instead of capturing it: a closure
+    # that refers to its own unit is a reference cycle, which keeps a finished pass's
+    # activations alive until the cyclic garbage collector runs (and its pauses delay
+    # the host's stops)
+    def _long(self, key, make):
+        u = Unit(key, "long")
+
+        def fn(u):
+            ctrl = self.zeros(2)
+            u.launch = make(ctrl)
+            u.done, u.target = ctrl[1:2], u.launch.n_tiles
+            u.launch.start()
+        u.issue_fn = fn
+        return u
+
+    def _short(self, key, prepare):
+        """prepare() allocates outputs, returns (launch(done, pdone), n_programs)."""
+        u = Unit(key, "short")
+
+        def fn(u):
+            launch, n = prepare()
+            buf = self.zeros(1 + n)
+            done, pdone = buf[0:1], buf[1:]
+            u.done, u.target = done, n
+            u.relaunch = lambda: launch(done, pdone)
+            u.relaunch()
+        u.issue_fn = fn
+        return u
+
+    def linear(self, key, st, x_of, w, b, out, y_of=None):
+        def make(ctrl):
+            x = x_of()
+            M, K = x.shape
+            N = w.shape[0]
+            if y_of is None:
+                y = torch.empty(M, N, dtype=x.dtype, device=x.device)
+                st[out] = y
+            else:
+                y = y_of()
+            c = LIN_CFG_SMALL_M if M <= SMALL_M else LIN_CFG
+            grid = (triton.cdiv(M, c["BLOCK_M"]) * triton.cdiv(N, c["BLOCK_N"]),)
+            return self.k["linear"].bind(
+                grid, x, w, b if b is not None else y, y, M, N, K,
+                x.stride(0), x.stride(1), w.stride(0), w.stride(1), y.stride(0), y.stride(1),
+                poll_every=self.poll, shared=self.shared, ctrl=ctrl,
+                HAS_BIAS=b is not None, **c)
+        return self._long(key, make)
+
+    def attention(self, st, B, S):
+        H, Hkv, D = self.m.H, self.m.Hkv, self.m.D
+
+        def make(ctrl):
+            q, k, v = st["q"], st["k"], st["v"]
+            o = torch.empty(B, S, H, D, dtype=q.dtype, device=q.device)
+            st["ao"] = o.view(B * S, H * D)
+            grid = (triton.cdiv(S, ATT_CFG["BLOCK_M"]), B * H)
+            return self.k["attn"].bind(
+                grid, q, k, v, o, D ** -0.5, *q.stride()[:3], *k.stride()[:3],
+                *v.stride()[:3], *o.stride()[:3], H, H // Hkv, S,
+                poll_every=self.poll, shared=self.shared, ctrl=ctrl, HEAD_DIM=D, **ATT_CFG)
+        return self._long("attn", make)
+
+    def resnorm(self, key, st, d_key, w, M):
+        N = self.m.cfg["hidden_size"]
+
+        def prepare():
+            h = st["h"]
+            d = st[d_key] if d_key else None
+            x = torch.empty_like(h)
+            hout = torch.empty_like(h) if d is not None else h
+            st["x"], st["h"] = x, hout
+            grid = (triton.cdiv(M, SHORT_ROWS),)
+
+            def launch(done, pdone):
+                resnorm_kernel[grid](h, d if d is not None else h, w, hout, x, M, N,
+                                     self.m.eps, self.flag, done, pdone, HAS_D=d is not None,
+                                     ROWS=SHORT_ROWS, BLOCK=triton.next_power_of_2(N),
+                                     num_warps=4)
+            return launch, grid[0]
+        return self._short(key, prepare)
+
+    def rope(self, st, B, S):
+        H, Hkv, D, M = self.m.H, self.m.Hkv, self.m.D, B * S
+        if S not in self._rope:
+            cos, sin = self.m.rope(S)
+            self._rope[S] = (cos.reshape(S, D).contiguous(), sin.reshape(S, D).contiguous())
+        cos, sin = self._rope[S]
+
+        def prepare():
+            qkv = st["qkv"]
+            q = torch.empty(B, S, H, D, dtype=qkv.dtype, device=qkv.device)
+            k = torch.empty(B, S, Hkv, D, dtype=qkv.dtype, device=qkv.device)
+            st["q"], st["k"] = q, k
+            st["v"] = qkv.view(B, S, H + 2 * Hkv, D)[:, :, H + Hkv:]
+            grid = (triton.cdiv(M, SHORT_ROWS),)
+
+            def launch(done, pdone):
+                rope_kernel[grid](qkv, cos, sin, q, k, M, S, H, Hkv, qkv.stride(0),
+                                  self.flag, done, pdone, D=D, NH=triton.next_power_of_2(H + Hkv),
+                                  ROWS=SHORT_ROWS, num_warps=4)
+            return launch, grid[0]
+        return self._short("rope", prepare)
+
+    def act(self, st, M):
+        inter = self.m.I
+
+        def prepare():
+            gu = st["gu"]
+            a = torch.empty(M, inter, dtype=gu.dtype, device=gu.device)
+            st["a"] = a
+            grid = (triton.cdiv(M, SHORT_ROWS), triton.cdiv(inter, 2048))
+
+            def launch(done, pdone):
+                act_kernel[grid](gu, a, M, inter, gu.stride(0), self.flag, done, pdone,
+                                 ROWS=SHORT_ROWS, BLOCK=2048, num_warps=4)
+            return launch, grid[0] * grid[1]
+        return self._short("act", prepare)
+
+    def pass_units(self, ids, st):
+        """Units of one prefill pass; st["logits"] holds the result [B, vocab]."""
+        m = self.m
+        B, S = ids.shape
+        M = B * S
+
+        def embed(u):
+            st["h"] = m.embed[ids].view(M, -1)
+        u = Unit("embed", "torch")
+        u.issue_fn = embed
+        yield u
+        yield self.resnorm("norm", st, None, m.layers[0]["ln1"], M)
+        n = len(m.layers)
+        for i, L in enumerate(m.layers):
+            yield self.linear("qkv", st, lambda: st["x"], L["wqkv"], L["bqkv"], "qkv")
+            yield self.rope(st, B, S)
+            yield self.attention(st, B, S)
+            yield self.linear("o", st, lambda: st["ao"], L["wo"], None, "op")
+            yield self.resnorm("resnorm", st, "op", L["ln2"], M)
+            yield self.linear("gate_up", st, lambda: st["x"], L["wgu"], None, "gu")
+            yield self.act(st, M)
+            yield self.linear("down", st, lambda: st["a"], L["wd"], None, "md")
+            nxt = m.layers[i + 1]["ln1"] if i + 1 < n else m.norm
+            yield self.resnorm("resnorm", st, "md", nxt, M)
+        V = m.lm_head.shape[0]
+        step = -(-V // self.parts)
+
+        def logits():
+            if "logits" not in st:
+                st["logits"] = torch.empty(B, V, dtype=m.dtype, device=m.device)
+            return st["logits"]
+        last = lambda: st["x"].view(B, S, -1)[:, -1]  # noqa: E731
+        for a in range(0, V, step):
+            yield self.linear("lm_head_part", st, last, m.lm_head[a:a + step], None, None,
+                              y_of=lambda a=a: logits()[:, a:a + step])
+
+    # ---- the queue of issued units, each with an event recorded after it
+    def push(self, queue, u, reissue=False):
+        (self.reissue if reissue else self.issue)(u)
+        e = torch.cuda.Event()
+        e.record(self.stream)
+        queue.append((u, e))
+
+    @staticmethod
+    def prune(queue):
+        """Drop finished units from the front (valid while the flag is down); returns them."""
+        done = []
+        while queue and queue[0][1].query():
+            done.append(queue.popleft()[0])
+        return done
+
+    def raise_stop(self, queue):
+        """Raise the flag if anything is still queued; returns True if it was raised."""
+        if queue and not queue[-1][1].query():
+            self.flag.set(1)
+            return True
+        return False
+
+    def drained(self, queue):
+        return not queue or queue[-1][1].query()
+
+    def check_and_reissue(self, queue):
+        """After a stop: wait for the queue to drain, read every counter with one copy,
+        clear the flag, re-issue the incomplete units in order. Returns (the completed
+        units, the new queue)."""
+        while not self.drained(queue):
+            pass
+        self.flag.sync()
+        counted = [u for u, _ in queue if u.kind != "torch"]
+        counts = torch.cat([u.done for u in counted]).tolist() if counted else []
+        got = {id(u): c for u, c in zip(counted, counts)}
+        self.flag.set(0)                         # cleared on the stream, before re-issues
+        done, again = [], collections.deque()
+        for u, _ in queue:
+            if u.kind == "torch" or got[id(u)] >= u.target:
+                done.append(u)
+            else:
+                self.push(again, u, reissue=True)
+        return done, again
+
+
+def run_pass_with_stops(ps, ids, rng=None, stop_us=(20, 400), depth=8):
+    """One prefill pass through the stoppable stream, with stops at random moments (or
+    none). Returns (logits, number of stops, number of re-issued units)."""
+    import time
+    ns = time.perf_counter_ns
+    st = {}
+    queue = collections.deque()
+    stops = reissued = 0
+    t_next = None if rng is None else ns() + int(rng.uniform(*stop_us) * 1e3)
+
+    def maybe_stop():
+        nonlocal queue, stops, reissued, t_next
+        if t_next is not None and ns() >= t_next:
+            if ps.raise_stop(queue):
+                _, queue = ps.check_and_reissue(queue)
+                stops += 1
+                reissued += len(queue)
+            t_next = ns() + int(rng.uniform(*stop_us) * 1e3)
+
+    with torch.cuda.stream(ps.stream):
+        for u in ps.pass_units(ids, st):
+            while len(queue) >= depth:
+                ps.prune(queue)
+                maybe_stop()
+            ps.push(queue, u)
+        while queue:
+            ps.prune(queue)
+            maybe_stop()
+    torch.cuda.synchronize()
+    return st["logits"], stops, reissued

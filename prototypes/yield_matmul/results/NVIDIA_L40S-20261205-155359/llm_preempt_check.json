@@ -1,0 +1,310 @@
+{
+ "env": {
+  "gpu": "NVIDIA L40S",
+  "sms": 142,
+  "driver_and_max_sm_clock": "610.57.04, 2520 MHz\n610.57.04, 2520 MHz\n610.57.04, 2520 MHz\n610.57.04, 2520 MHz",
+  "torch": "2.14.1+cu126",
+  "triton": "3.8.0",
+  "cuda": "12.6",
+  "python": "3.12.4"
+ },
+ "logit_checks": [
+  {
+   "case": "prompt0",
+   "shape": [
+    1,
+    5
+   ],
+   "L1_vs_hf": {
+    "max_abs": 0.15625,
+    "rel": 0.009865283034741879,
+    "top1_agree": 1.0
+   },
+   "L1_vs_torch": {
+    "max_abs": 0.15625,
+    "rel": 0.009865566156804562,
+    "top1_agree": 1.0
+   },
+   "L1_stopped_bitwise_equal": true,
+   "L1_stops": 19,
+   "L1_reissued": 25,
+   "k4_vs_hf": {
+    "max_abs": 0.15625,
+    "rel": 0.009865283034741879,
+    "top1_agree": 1.0
+   },
+   "k4_vs_torch": {
+    "max_abs": 0.15625,
+    "rel": 0.009865566156804562,
+    "top1_agree": 1.0
+   },
+   "k4_stopped_bitwise_equal": true,
+   "k4_stops": 31,
+   "k4_reissued": 45,
+   "k16_vs_hf": {
+    "max_abs": 0.15625,
+    "rel": 0.009865283034741879,
+    "top1_agree": 1.0
+   },
+   "k16_vs_torch": {
+    "max_abs": 0.15625,
+    "rel": 0.009865566156804562,
+    "top1_agree": 1.0
+   },
+   "k16_stopped_bitwise_equal": true,
+   "k16_stops": 25,
+   "k16_reissued": 39
+  },
+  {
+   "case": "prompt2",
+   "shape": [
+    1,
+    16
+   ],
+   "L1_vs_hf": {
+    "max_abs": 0.25,
+    "rel": 0.014778665266931057,
+    "top1_agree": 1.0
+   },
+   "L1_vs_torch": {
+    "max_abs": 0.25,
+    "rel": 0.016388151794672012,
+    "top1_agree": 1.0
+   },
+   "L1_stopped_bitwise_equal": true,
+   "L1_stops": 19,
+   "L1_reissued": 25,
+   "k4_vs_hf": {
+    "max_abs": 0.25,
+    "rel": 0.014778665266931057,
+    "top1_agree": 1.0
+   },
+   "k4_vs_torch": {
+    "max_abs": 0.25,
+    "rel": 0.016388151794672012,
+    "top1_agree": 1.0
+   },
+   "k4_stopped_bitwise_equal": true,
+   "k4_stops": 28,
+   "k4_reissued": 46,
+   "k16_vs_hf": {
+    "max_abs": 0.25,
+    "rel": 0.014778665266931057,
+    "top1_agree": 1.0
+   },
+   "k16_vs_torch": {
+    "max_abs": 0.25,
+    "rel": 0.016388151794672012,
+    "top1_agree": 1.0
+   },
+   "k16_stopped_bitwise_equal": true,
+   "k16_stops": 23,
+   "k16_reissued": 33
+  },
+  {
+   "case": "rand_B2_S700",
+   "shape": [
+    2,
+    700
+   ],
+   "L1_vs_hf": {
+    "max_abs": 0.125,
+    "rel": 0.010839644819498062,
+    "top1_agree": 1.0
+   },
+   "L1_vs_torch": {
+    "max_abs": 0.125,
+    "rel": 0.009391269646584988,
+    "top1_agree": 1.0
+   },
+   "L1_stopped_bitwise_equal": true,
+   "L1_stops": 45,
+   "L1_reissued": 186,
+   "k4_vs_hf": {
+    "max_abs": 0.125,
+    "rel": 0.010839644819498062,
+    "top1_agree": 1.0
+   },
+   "k4_vs_torch": {
+    "max_abs": 0.125,
+    "rel": 0.009391269646584988,
+    "top1_agree": 1.0
+   },
+   "k4_stopped_bitwise_equal": true,
+   "k4_stops": 63,
+   "k4_reissued": 372,
+   "k16_vs_hf": {
+    "max_abs": 0.125,
+    "rel": 0.010839644819498062,
+    "top1_agree": 1.0
+   },
+   "k16_vs_torch": {
+    "max_abs": 0.125,
+    "rel": 0.009391269646584988,
+    "top1_agree": 1.0
+   },
+   "k16_stopped_bitwise_equal": true,
+   "k16_stops": 55,
+   "k16_reissued": 297
+  },
+  {
+   "case": "rand_B4_S2048",
+   "shape": [
+    4,
+    2048
+   ],
+   "L1_vs_hf": {
+    "max_abs": 0.125,
+    "rel": 0.011600001715123653,
+    "top1_agree": 1.0
+   },
+   "L1_vs_torch": {
+    "max_abs": 0.1171875,
+    "rel": 0.011673440225422382,
+    "top1_agree": 1.0
+   },
+   "L1_stopped_bitwise_equal": true,
+   "L1_stops": 311,
+   "L1_reissued": 2415,
+   "k4_vs_hf": {
+    "max_abs": 0.125,
+    "rel": 0.011600001715123653,
+    "top1_agree": 1.0
+   },
+   "k4_vs_torch": {
+    "max_abs": 0.1171875,
+    "rel": 0.011673440225422382,
+    "top1_agree": 1.0
+   },
+   "k4_stopped_bitwise_equal": true,
+   "k4_stops": 392,
+   "k4_reissued": 3074,
+   "k16_vs_hf": {
+    "max_abs": 0.125,
+    "rel": 0.011600001715123653,
+    "top1_agree": 1.0
+   },
+   "k16_vs_torch": {
+    "max_abs": 0.1171875,
+    "rel": 0.011673440225422382,
+    "top1_agree": 1.0
+   },
+   "k16_stopped_bitwise_equal": true,
+   "k16_stops": 361,
+   "k16_reissued": 2847
+  }
+ ],
+ "generation": [
+  {
+   "prompt": "The capital of France is",
+   "hf": " Paris. The capital of France is also the capital of the European Union. The capital of France is also the capital of",
+   "stoppable_k4": " Paris. The capital of France is also the capital of the European Union. The capital of France is also the capital of",
+   "identical_prefix_tokens": 24,
+   "tokens": 24
+  },
+  {
+   "prompt": "def fibonacci(n):\n    \"\"\"Return the n-th Fibonacci number.\"\"\"\n",
+   "hf": "    if n == 0:\n        return 0\n    elif n == 1:\n        return 1\n",
+   "stoppable_k4": "    if n == 0:\n        return 0\n    elif n == 1:\n        return 1\n",
+   "identical_prefix_tokens": 24,
+   "tokens": 24
+  },
+  {
+   "prompt": "In a 5G base station, the physical layer must process each slot within",
+   "hf": " a radio frame. How many slots are there in a radio frame?\nA. 10\nB. 2",
+   "stoppable_k4": " a radio frame. How many slots are there in a radio frame?\nA. 10\nB. 2",
+   "identical_prefix_tokens": 24,
+   "tokens": 24
+  }
+ ],
+ "timing": [
+  {
+   "B": 1,
+   "S": 2048,
+   "torch_us": {
+    "p50": 42406.9935,
+    "p90": 42452.2583,
+    "p99": 42488.735929999995,
+    "p99.9": 42492.383692999996,
+    "min": 41819.971,
+    "max": 42492.789,
+    "mean": 42346.1515,
+    "n": 8
+   },
+   "L1_us": {
+    "p50": 39576.4765,
+    "p90": 39639.7894,
+    "p99": 39645.49594,
+    "p99.9": 39646.066593999996,
+    "min": 38417.871,
+    "max": 39646.13,
+    "mean": 39434.194625,
+    "n": 8
+   },
+   "k4_us": {
+    "p50": 45785.578,
+    "p90": 45965.7268,
+    "p99": 45978.00298,
+    "p99.9": 45979.230598,
+    "min": 45398.132,
+    "max": 45979.367,
+    "mean": 45760.842124999996,
+    "n": 8
+   },
+   "k16_us": {
+    "p50": 43156.442500000005,
+    "p90": 43271.8534,
+    "p99": 43282.86454,
+    "p99.9": 43283.96565400001,
+    "min": 42405.528,
+    "max": 43284.088,
+    "mean": 43069.257125000004,
+    "n": 8
+   }
+  },
+  {
+   "B": 4,
+   "S": 2048,
+   "torch_us": {
+    "p50": 171169.52049999998,
+    "p90": 171242.5201,
+    "p99": 171244.06171,
+    "p99.9": 171244.215871,
+    "min": 171004.241,
+    "max": 171244.233,
+    "mean": 171161.90899999999,
+    "n": 8
+   },
+   "L1_us": {
+    "p50": 143321.526,
+    "p90": 146884.4757,
+    "p99": 147315.80457,
+    "p99.9": 147358.93745700002,
+    "min": 140774.934,
+    "max": 147363.73,
+    "mean": 143971.142375,
+    "n": 8
+   },
+   "k4_us": {
+    "p50": 163799.02850000001,
+    "p90": 164333.99480000001,
+    "p99": 164603.48108,
+    "p99.9": 164630.429708,
+    "min": 162306.129,
+    "max": 164633.424,
+    "mean": 163617.91062500002,
+    "n": 8
+   },
+   "k16_us": {
+    "p50": 159091.576,
+    "p90": 160508.1452,
+    "p99": 160816.17992,
+    "p99.9": 160846.983392,
+    "min": 157439.48,
+    "max": 160850.406,
+    "mean": 159003.23275000002,
+    "n": 8
+   }
+  }
+ ]
+}
