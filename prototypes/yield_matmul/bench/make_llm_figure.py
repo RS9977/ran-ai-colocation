@@ -9,7 +9,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-from make_figure import CHUNK, FREE, INK, INK2, REF, RES, YIELD, hbars  # noqa: E402
+from make_figure import CHUNK, FREE, INK, INK2, REF, RES, YIELD, hbars, style  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
 COLOC = os.path.join(RES, "NVIDIA_L40S-20261205-155550", "llm_coloc.json")
@@ -19,9 +19,23 @@ ROWS = [("free", "Unmanaged", FREE), ("chunk_gate", "Chunk gate", CHUNK),
         ("pre_k4", "Stoppable stream, k4", YIELD)]
 
 
-def managed(miss):
-    m = max(v for c, v in miss.items() if c != "free")
-    return "0 in every managed condition" if m == 0 else f"at most {m} managed"
+def miss_bars(ax, labels, misses, colors, n):
+    """Missed deadlines on a linear axis; a zero gets a bold label instead of a bar."""
+    y = list(range(len(labels)))[::-1]
+    ax.barh(y, misses, color=colors, height=0.62, edgecolor="white", linewidth=2)
+    ax.set_yticks(y, labels)
+    ax.set_xlim(0, n * 1.25)
+    ax.set_xticks(range(0, n + 1, 1000))
+    for yi, v in zip(y, misses):
+        if v == 0:
+            txt, weight = "0 missed", "bold"
+        else:
+            txt, weight = f"{v:,} missed ({100 * v / n:.0f} %)" if v > n / 100 else \
+                f"{v:,} missed", "normal"
+        ax.text(max(v, 0) + 0.015 * n * 1.25, yi, txt, va="center", ha="left", color=INK,
+                fontsize=9, fontweight=weight,
+                bbox=dict(facecolor="white", edgecolor="none", pad=1.0))
+    style(ax, False)
 
 
 def main():
@@ -36,6 +50,7 @@ def main():
     fig.text(0.015, 0.915,
              "5,000 slots per condition. AI throughput is relative to cuBLAS/SDPA prefill "
              f"alone ({w['alone_passes_per_s']['torch'] * w['tokens_per_pass']:,.0f} tokens/s)."
+             " A slot misses when it finishes after its deadline T."
              "\nHost-gated: ops admitted by duration bounds, only the op crossing the stop "
              "point is paused. Stoppable stream: every op checks the stop flag, nothing is "
              "predicted.", ha="left", va="top", color=INK2, fontsize=9.5)
@@ -47,21 +62,13 @@ def main():
                fontsize=9.5, handlelength=1.2)
     for i, T in enumerate((1000.0, 500.0)):
         runs = {r["cond"]: r for r in w["runs"] if r["period_us"] == T}
-        alone = runs["alone"]["response_us"]["p99.9"]
         labels = [n for _, n, _ in ROWS]
         cols = [c for _, _, c in ROWS]
         ax = axes[i, 0]
-        vals = [runs[c]["response_us"]["p99.9"] for c, _, _ in ROWS]
-        mx = [runs[c]["response_us"]["max"] for c, _, _ in ROWS]
-        hbars(ax, labels, vals, cols, lambda v: f"{v:,.0f}", log=True, maxes=mx,
-              xlim=(60, 3e5))
-        ax.axvline(alone, color=REF, linestyle=":", linewidth=1.5)
-        ax.axvline(T, color=INK, linestyle="--", linewidth=1.2)
-        miss = {c: runs[c]["miss_at_T"] for c, _, _ in ROWS}
-        ax.set_xlabel(f"slot response time, p99.9 (µs, log)\n"
-                      f"dotted: slot alone ({alone:.0f} µs)   dashed: deadline T")
-        ax.set_title(f"({'ac'[i]}) Slot latency, T = {T / 1000:g} ms\n"
-                     f"      misses: {miss['free']:,} unmanaged; {managed(miss)}")
+        n = runs["free"]["n"]
+        miss_bars(ax, labels, [runs[c]["miss_at_T"] for c, _, _ in ROWS], cols, n)
+        ax.set_xlabel(f"slots that missed their deadline (out of {n:,})")
+        ax.set_title(f"({'ac'[i]}) Missed slot deadlines, T = {T / 1000:g} ms")
         ax = axes[i, 1]
         vals = [100 * runs[c]["frac_of_cublas_alone"] for c, _, _ in ROWS]
         hbars(ax, labels, vals, cols, lambda v: f"{v:.0f} %", xlim=(0, 120))
