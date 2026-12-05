@@ -2,6 +2,10 @@
 
 Stage 1 covers sections 1 to 6, stage 1b section 7 and stage 2 section 8.
 
+![Summary of stages 1, 1b and 2](results/summary.png)
+
+`results/summary.png` is generated from the committed result files by `bench/make_figure.py` (CPU only).
+
 ## Stage 1: hand-written yieldable matmul
 
 One full run, `results/NVIDIA_L40S-20261204-230300/stage1.json`.

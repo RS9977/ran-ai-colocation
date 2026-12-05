@@ -113,4 +113,6 @@ The debug scripts (`bench/debug_*.py`) are the checks used while developing:
 
 ## Results
 
-See `RESULTS.md`.
+![Summary of stages 1, 1b and 2](results/summary.png)
+
+Details and tables in `RESULTS.md`; the figure is regenerated with `python bench/make_figure.py`.
