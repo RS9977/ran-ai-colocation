@@ -1,6 +1,6 @@
 #!/bin/bash -l
 # Stage 1 of the yieldable-matmul prototype on one GPU of an SGE batch cluster.
-# Submit from the repo root:  qsub -P <project> -l gpu_type=A100-80G scripts/stage1.qsub [--quick]
+# Submit from this directory:  qsub -P <project> -l gpu_type=L40S scripts/stage1.qsub [--quick]
 #$ -N yield_stage1
 #$ -l gpus=1
 #$ -l h_rt=01:00:00

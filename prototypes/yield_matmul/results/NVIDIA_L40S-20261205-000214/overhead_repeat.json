@@ -1,0 +1,88 @@
+{
+ "env": {
+  "gpu": "NVIDIA L40S",
+  "sms": 142,
+  "driver_and_max_sm_clock": "610.57.04, 2520 MHz\n610.57.04, 2520 MHz\n610.57.04, 2520 MHz\n610.57.04, 2520 MHz",
+  "torch": "2.14.1+cu126",
+  "triton": "3.8.0",
+  "cuda": "12.6",
+  "python": "3.12.4"
+ },
+ "rounds": 7,
+ "matmul 8192x8192x4096": {
+  "original": {
+   "ms_median": 2.822144031524658,
+   "pct_vs_original_median": 0.0,
+   "pct_min": 0.0,
+   "pct_max": 0.0
+  },
+  "gen_L1": {
+   "ms_median": 3.0970879793167114,
+   "pct_vs_original_median": 9.36489009842596,
+   "pct_min": 1.3324586452369669,
+   "pct_max": 15.420898106004266
+  },
+  "gen_k4": {
+   "ms_median": 3.790336012840271,
+   "pct_vs_original_median": 30.11038566947257,
+   "pct_min": 23.1886680832297,
+   "pct_max": 40.0158225431005
+  },
+  "gen_k16": {
+   "ms_median": 3.0356160402297974,
+   "pct_vs_original_median": 13.559936166066699,
+   "pct_min": -3.814061678434999,
+   "pct_max": 23.071544186829087
+  },
+  "cublas": {
+   "ms_median": 3.036128044128418,
+   "pct_vs_original_median": 7.582320753776539,
+   "pct_min": -5.96426237940072,
+   "pct_max": 20.92135899900347
+  },
+  "hand_L1": {
+   "ms_median": 3.3693599700927734,
+   "pct_vs_original_median": 17.012468196923724,
+   "pct_min": 5.496991842893784,
+   "pct_max": 31.275698454257594
+  },
+  "hand_k4": {
+   "ms_median": 3.5306719541549683,
+   "pct_vs_original_median": 23.4498794417755,
+   "pct_min": 14.169924443958948,
+   "pct_max": 32.50231262695606
+  },
+  "hand_k16": {
+   "ms_median": 2.768384099006653,
+   "pct_vs_original_median": -0.8164193893462013,
+   "pct_min": -2.566074823803699,
+   "pct_max": 7.406670074220867
+  }
+ },
+ "attention 4x16x4096x64": {
+  "original": {
+   "ms_median": 1.3008960485458374,
+   "pct_vs_original_median": 0.0,
+   "pct_min": 0.0,
+   "pct_max": 0.0
+  },
+  "gen_L1": {
+   "ms_median": 1.690112054347992,
+   "pct_vs_original_median": 29.34952850428123,
+   "pct_min": 6.851798155426692,
+   "pct_max": 34.91943514078282
+  },
+  "gen_k4": {
+   "ms_median": 1.9752960205078125,
+   "pct_vs_original_median": 52.159340092477514,
+   "pct_min": 29.228659791678304,
+   "pct_max": 76.00668651692013
+  },
+  "gen_k16": {
+   "ms_median": 1.6891679763793945,
+   "pct_vs_original_median": 29.277275283084926,
+   "pct_min": 21.166055587733368,
+   "pct_max": 41.43167384756292
+  }
+ }
+}

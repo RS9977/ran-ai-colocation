@@ -1,5 +1,6 @@
 .venv/
 __pycache__/
 .triton_cache/
+.yieldpass_generated/
 logs/
 *.pyc

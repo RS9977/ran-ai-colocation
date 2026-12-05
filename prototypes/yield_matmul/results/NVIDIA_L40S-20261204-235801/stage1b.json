@@ -1,0 +1,296 @@
+{
+ "env": {
+  "gpu": "NVIDIA L40S",
+  "sms": 142,
+  "driver_and_max_sm_clock": "610.57.04, 2520 MHz\n610.57.04, 2520 MHz\n610.57.04, 2520 MHz\n610.57.04, 2520 MHz",
+  "torch": "2.14.1+cu126",
+  "triton": "3.8.0",
+  "cuda": "12.6",
+  "python": "3.12.4"
+ },
+ "ai_shape": [
+  8192,
+  8192,
+  4096
+ ],
+ "ai_alone_tflops_cublas": 119.56048951982842,
+ "ai_alone_tflops_yield_L2k4": 195.10711449655196,
+ "chunks": [
+  {
+   "rows": 256,
+   "w_hat_us": 122.06672372296458,
+   "p50_us": 92.8959995508194,
+   "flop": 17179869184.0
+  },
+  {
+   "rows": 512,
+   "w_hat_us": 206.7386401817205,
+   "p50_us": 146.43199741840363,
+   "flop": 34359738368.0
+  },
+  {
+   "rows": 1024,
+   "w_hat_us": 373.1908439099789,
+   "p50_us": 291.9519990682602,
+   "flop": 68719476736.0
+  },
+  {
+   "rows": 2048,
+   "w_hat_us": 821.640392318368,
+   "p50_us": 646.1759805679321,
+   "flop": 137438953472.0
+  }
+ ],
+ "runs": [
+  {
+   "cond": "alone",
+   "period_us": 1000.0,
+   "n": 20000,
+   "lead_us": 0,
+   "response_us": {
+    "p50": 211.664,
+    "p99": 213.51507999999998,
+    "p99.9": 238.94312200000815,
+    "min": 210.163,
+    "max": 1583.557,
+    "mean": 211.91694159999997,
+    "n": 20000
+   },
+   "miss_at_T": 1,
+   "skipped_releases": 1,
+   "ai_tflops": 0.0,
+   "slot_alone_graph_us": 202.7519941329956,
+   "ai_frac_of_cublas_alone": 0.0
+  },
+  {
+   "cond": "free",
+   "period_us": 1000.0,
+   "n": 20000,
+   "lead_us": 0,
+   "response_us": {
+    "p50": 6693.318499999999,
+    "p99": 7323.351169999999,
+    "p99.9": 7414.475509000003,
+    "min": 944.273,
+    "max": 7437.68,
+    "mean": 6695.7227313,
+    "n": 20000
+   },
+   "miss_at_T": 19999,
+   "skipped_releases": 123956,
+   "ai_tflops": 152.7569112303683,
+   "slot_alone_graph_us": 202.7519941329956,
+   "ai_frac_of_cublas_alone": 1.2776537788015199
+  },
+  {
+   "cond": "chunk_gate",
+   "period_us": 1000.0,
+   "n": 20000,
+   "lead_us": 0,
+   "response_us": {
+    "p50": 234.351,
+    "p99": 237.03201,
+    "p99.9": 342.9961760000007,
+    "min": 228.968,
+    "max": 425.706,
+    "mean": 234.8253603,
+    "n": 20000
+   },
+   "miss_at_T": 0,
+   "skipped_releases": 0,
+   "ai_tflops": 154.4500714921254,
+   "chunk_overran_release": 1,
+   "slot_alone_graph_us": 202.7519941329956,
+   "ai_frac_of_cublas_alone": 1.2918153155145016
+  },
+  {
+   "cond": "yield_L1",
+   "period_us": 1000.0,
+   "n": 20000,
+   "lead_us": 250,
+   "response_us": {
+    "p50": 223.319,
+    "p99": 225.52103999999997,
+    "p99.9": 230.73515600000061,
+    "min": 214.322,
+    "max": 262.543,
+    "mean": 223.26549035,
+    "n": 20000
+   },
+   "miss_at_T": 0,
+   "skipped_releases": 0,
+   "ai_tflops": 109.89508731765858,
+   "yield_us": {
+    "p50": 88.511,
+    "p99": 109.30321999999997,
+    "p99.9": 112.1781020000004,
+    "min": 13.199,
+    "max": 116.659,
+    "mean": 81.36996885,
+    "n": 20000
+   },
+   "slot_started_late": 0,
+   "ai_window_frac": 0.5451854084780796,
+   "ai_tflops_while_running": 201.5737868415038,
+   "slot_alone_graph_us": 202.7519941329956,
+   "ai_frac_of_cublas_alone": 0.9191588940377591
+  },
+  {
+   "cond": "yield_L2k4",
+   "period_us": 1000.0,
+   "n": 20000,
+   "lead_us": 80,
+   "response_us": {
+    "p50": 223.522,
+    "p99": 225.79101,
+    "p99.9": 245.5680780000003,
+    "min": 217.986,
+    "max": 270.128,
+    "mean": 223.66572725,
+    "n": 20000
+   },
+   "miss_at_T": 0,
+   "skipped_releases": 0,
+   "ai_tflops": 109.97892562748234,
+   "yield_us": {
+    "p50": 22.1565,
+    "p99": 27.61404999999999,
+    "p99.9": 44.33941200000158,
+    "min": 13.203,
+    "max": 106.093,
+    "mean": 21.025890250000003,
+    "n": 20000
+   },
+   "slot_started_late": 1,
+   "ai_window_frac": 0.6546547180917617,
+   "ai_tflops_while_running": 167.99531506938106,
+   "slot_alone_graph_us": 202.7519941329956,
+   "ai_frac_of_cublas_alone": 0.919860114902281
+  },
+  {
+   "cond": "alone",
+   "period_us": 500.0,
+   "n": 20000,
+   "lead_us": 0,
+   "response_us": {
+    "p50": 111.757,
+    "p99": 112.801,
+    "p99.9": 138.353,
+    "min": 110.317,
+    "max": 456.23,
+    "mean": 111.82617590000001,
+    "n": 20000
+   },
+   "miss_at_T": 0,
+   "skipped_releases": 0,
+   "ai_tflops": 0.0,
+   "slot_alone_graph_us": 104.25599664449692,
+   "ai_frac_of_cublas_alone": 0.0
+  },
+  {
+   "cond": "free",
+   "period_us": 500.0,
+   "n": 20000,
+   "lead_us": 0,
+   "response_us": {
+    "p50": 3770.074,
+    "p99": 7059.71611,
+    "p99.9": 7189.874397000001,
+    "min": 845.135,
+    "max": 7276.078,
+    "mean": 5169.37440835,
+    "n": 20000
+   },
+   "miss_at_T": 20000,
+   "skipped_releases": 197009,
+   "ai_tflops": 151.99025575642696,
+   "slot_alone_graph_us": 104.25599664449692,
+   "ai_frac_of_cublas_alone": 1.2712414976455935
+  },
+  {
+   "cond": "chunk_gate",
+   "period_us": 500.0,
+   "n": 20000,
+   "lead_us": 0,
+   "response_us": {
+    "p50": 112.483,
+    "p99": 122.25801,
+    "p99.9": 193.29701400000005,
+    "min": 110.879,
+    "max": 295.493,
+    "mean": 113.02914849999999,
+    "n": 20000
+   },
+   "miss_at_T": 0,
+   "skipped_releases": 0,
+   "ai_tflops": 129.66169266884955,
+   "chunk_overran_release": 1,
+   "slot_alone_graph_us": 104.25599664449692,
+   "ai_frac_of_cublas_alone": 1.0844861307409244
+  },
+  {
+   "cond": "yield_L1",
+   "period_us": 500.0,
+   "n": 20000,
+   "lead_us": 250,
+   "response_us": {
+    "p50": 112.677,
+    "p99": 113.612,
+    "p99.9": 117.62201300000005,
+    "min": 111.174,
+    "max": 145.969,
+    "mean": 112.684253,
+    "n": 20000
+   },
+   "miss_at_T": 0,
+   "skipped_releases": 0,
+   "ai_tflops": 58.301164615723565,
+   "yield_us": {
+    "p50": 82.175,
+    "p99": 108.65701,
+    "p99.9": 109.95711000000041,
+    "min": 13.425,
+    "max": 114.507,
+    "mean": 75.90672235,
+    "n": 20000
+   },
+   "slot_started_late": 0,
+   "ai_window_frac": 0.3061499125096347,
+   "ai_tflops_while_running": 190.43338649946145,
+   "slot_alone_graph_us": 104.25599664449692,
+   "ai_frac_of_cublas_alone": 0.48762902234566924
+  },
+  {
+   "cond": "yield_L2k4",
+   "period_us": 500.0,
+   "n": 20000,
+   "lead_us": 80,
+   "response_us": {
+    "p50": 113.392,
+    "p99": 114.40801,
+    "p99.9": 118.60803800000015,
+    "min": 111.25,
+    "max": 464.567,
+    "mean": 113.3922295,
+    "n": 20000
+   },
+   "miss_at_T": 0,
+   "skipped_releases": 0,
+   "ai_tflops": 91.67016102352369,
+   "yield_us": {
+    "p50": 21.432,
+    "p99": 22.62701,
+    "p99.9": 26.28305900000023,
+    "min": 13.235,
+    "max": 45.859,
+    "mean": 20.87091285,
+    "n": 20000
+   },
+   "slot_started_late": 1,
+   "ai_window_frac": 0.5342617511110733,
+   "ai_tflops_while_running": 171.58286333034803,
+   "slot_alone_graph_us": 104.25599664449692,
+   "ai_frac_of_cublas_alone": 0.7667262102362061
+  }
+ ]
+}
