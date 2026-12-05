@@ -1,0 +1,14 @@
+#!/bin/bash -l
+# Debug checks: mid-kernel stop/resume correctness and per-level timing.
+#$ -N yield_debug
+#$ -l gpus=1
+#$ -l h_rt=00:15:00
+#$ -j y
+#$ -o logs/$JOB_NAME.$JOB_ID.log
+#$ -cwd
+module load python3/3.12.4
+source .venv/bin/activate
+export TRITON_CACHE_DIR="$PWD/.triton_cache"
+python bench/debug_midstop.py 1
+python bench/debug_midstop.py 2 4
+python bench/debug_timing.py
