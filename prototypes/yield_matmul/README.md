@@ -106,10 +106,15 @@ programs on some SMs leave:
   tiles left. Rejoin programs are not counted and may always leave.
 - Short guarded ops (`llm/guarded.py`) treat a partial stop as "run": an incomplete
   short op would be read by the next op on the other SMs.
-- Memory-bound ops (the LM head on the last token, the SiLU·mul activation) slow the slot
-  down through memory bandwidth, which freeing SMs does not help. A slot whose window may
-  hold one uses a whole-GPU stop instead (in the LLM that is nearly every slot; see
-  RESULTS.md section 12).
+- Memory-bound ops slow the slot down through memory bandwidth, which freeing SMs does
+  not help. A slot whose window may hold an LM-head part (a GEMV on the last token) uses
+  a whole-GPU stop. The SiLU·mul activation escalates on the device: if it starts during
+  a partial stop it turns it into a global one (compare-and-swap 2 -> 1) and exits; the
+  host lowers a partial stop with a compare-and-swap too, sees the escalation and
+  re-issues. While a partial stop is up the host takes nothing off its queue, since an
+  ended launch may have been stopped by an escalation.
+- Saved tiles are claimed with tickets, so programs resuming at the same time go for
+  different tiles instead of racing for one.
 
 ## The LLM (`llm/`)
 

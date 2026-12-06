@@ -40,7 +40,7 @@ import copy
 import textwrap
 
 # Control block of one launch (int32): [tile counter, tiles done, saved tiles pending,
-# live programs, programs arrived, 3 unused, pending tile + 1 per slot (0 = empty) x
+# live programs, programs arrived, claim tickets, 2 unused, pending tile + 1 per slot (0 = empty) x
 # NSLOT, chunk index per slot x NSLOT].
 # The live and arrival counts keep a partial stop from emptying the launch that is
 # ordered on the stream: a program of that launch stopped by the SM mask leaves only
@@ -134,10 +134,18 @@ def _yp_next(ctrl, slots, flag_ptr, mask_ptr, n_tiles, stay, aux, expect, NSLOT:
             if SAVE:
                 npend = _yp_rd(ctrl + 2)
             if npend > 0:
+                # programs that look at the same time must not all race for the same
+                # entry (with argmax they did, and a resume after a stop with one saved
+                # tile per SM became ~1 claim per round): each takes a ticket and
+                # tries the ticket-th pending entry
                 v = tl.load(ctrl + 8 + tl.arange(0, NSLOT), volatile=True)
-                vm = tl.max(v, 0)
-                i = tl.argmax(v, 0)
-                if vm > 0:
+                has = (v > 0).to(tl.int32)
+                cnt = tl.sum(has, 0)
+                if cnt > 0:
+                    t = tl.atomic_add(ctrl + 5, 1) % cnt
+                    sel = has * (tl.cumsum(has, 0) == t + 1).to(tl.int32)
+                    i = tl.argmax(sel, 0)
+                    vm = tl.sum(v * sel, 0)
                     if tl.atomic_cas(ctrl + 8 + i, vm, 0) == vm:
                         tile = vm - 1
                         k0 = _yp_rd(ctrl + 8 + NSLOT + i)

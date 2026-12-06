@@ -14,7 +14,7 @@ from make_figure import CHUNK, FREE, INK, INK2, REF, RES, YIELD, hbars, style  #
 from matplotlib.patches import Patch  # noqa: E402
 
 COLOC = os.path.join(RES, "NVIDIA_L40S-20261205-155550", "llm_coloc.json")
-PARTIAL = os.path.join(RES, "NVIDIA_L40S-20261205-194417", "partial_coloc_llm.json")
+PARTIAL = os.path.join(RES, "NVIDIA_L40S-20261205-205609", "partial_coloc_llm.json")
 PART = "#b0418f"            # partial yield (validated against the other four for CVD)
 ROWS = [("free", "Unmanaged", FREE), ("chunk_gate", "Chunk gate", CHUNK),
         ("yield_k4", "Yield gate, host-gated", REF),
@@ -61,8 +61,8 @@ def main():
              "\nHost-gated: ops admitted by duration bounds, only the op crossing the stop "
              "point is paused. Stoppable stream: every op checks the stop flag, nothing is "
              "predicted.\nPartial yield: k4 stream; only the programs on the freed SMs stop "
-             "(a whole-GPU stop when the LM head or the activation may run; that was "
-             "nearly every slot here).",
+             "(a whole-GPU stop when the LM head may run or the activation "
+             "escalates it).",
              ha="left", va="top", color=INK2, fontsize=9.5)
     fig.legend(handles=[Patch(color=FREE, label="AI not managed"),
                         Patch(color=CHUNK, label="chunk gate (offline duration bounds)"),

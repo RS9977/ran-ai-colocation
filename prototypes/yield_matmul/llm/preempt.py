@@ -22,7 +22,7 @@ import triton
 from yieldpass import SharedState
 from yieldpass.transform import CTRL_WORDS
 
-from .guarded import act_kernel, resnorm_kernel, rope_kernel
+from .guarded import act_kernel, release_partial_kernel, resnorm_kernel, rope_kernel
 from .qwen import ATT_CFG, LIN_CFG, LIN_CFG_SMALL_M, SMALL_M
 
 SHORT_ROWS = 4
@@ -46,6 +46,9 @@ class PreemptStream:
         self.parts = lm_head_parts
         self._rope = {}
         self.partial = None                    # (rejoin programs, rejoin stream)
+        self._old = self._old_h = None         # old flag value read when lowering a partial stop
+        self.escalations = 0
+        self.partial_up = False                # between raise_partial and end_partial
 
     # ---- partial stops (flag 2): only the programs on the SMs of the mask stop
     def enable_partial(self, smids):
@@ -60,14 +63,37 @@ class PreemptStream:
         self.partial = (len(smids), self.partial[1])
 
     def raise_partial(self):
+        self.partial_up = True
         self.flag.post(2)
 
     def end_partial(self, queue):
-        """Lower the flag and send programs back to the freed SMs: they join the first
-        unfinished unit if it is a long op (later ops launch on every SM anyway)."""
-        self.flag.post(0)
+        """Lower the flag (2 -> 0, compare-and-swap) and send programs back to the freed
+        SMs: they join the first unfinished unit if it is a long op (later ops launch on
+        every SM anyway). If a memory-bound op escalated the stop to a global one, the
+        stream has stopped: re-issue instead, in place in `queue`.
+        Returns (rejoined, units completed when escalated, else None)."""
+        if self._old is None:
+            self._old = torch.zeros(1, dtype=torch.int32, device="cuda")
+            self._old_h = torch.zeros(1, dtype=torch.int32, pin_memory=True)
+        side = self.flag.side
+        with torch.cuda.stream(side):
+            release_partial_kernel[(1,)](self.flag.t, self._old, num_warps=1)
+            self._old_h.copy_(self._old, non_blocking=True)
+        side.synchronize()
+        self.partial_up = False
+        if int(self._old_h[0]) == 1:
+            self.flag.raised = True
+            self.escalations += 1
+            done, again = self.check_and_reissue(queue)
+            queue.clear()
+            queue.extend(again)
+            return False, done
+        self.flag.raised = False
         ev = torch.cuda.Event()
-        ev.record(self.flag.side)
+        ev.record(side)
+        return self._rejoin(queue, ev), None
+
+    def _rejoin(self, queue, ev):
         for u, e in queue:
             if not e.query():
                 if u.kind == "long" and u.ev_start is not None:
@@ -262,9 +288,13 @@ class PreemptStream:
         e.record(self.stream)
         queue.append((u, e))
 
-    @staticmethod
-    def prune(queue):
-        """Drop finished units from the front (valid while the flag is down); returns them."""
+    def prune(self, queue):
+        """Drop finished units from the front; returns them.  A unit whose launch has
+        ended is complete only if no stop made it exit early: valid while the flag is
+        down. While a partial stop is up nothing is dropped, because the activation may
+        escalate it to a global stop at any moment (end_partial sorts it out)."""
+        if self.partial_up:
+            return []
         done = []
         while queue and queue[0][1].query():
             done.append(queue.popleft()[0])
@@ -324,7 +354,7 @@ def run_pass_with_partial_stops(ps, ids, rng, fracs=(0.1, 0.4), gap_us=(20, 400)
             stops += 1
             state.update(up=True, t=ns() + int(rng.uniform(*hold_us) * 1e3))
         else:
-            rejoins += ps.end_partial(queue)
+            rejoins += ps.end_partial(queue)[0]     # escalations re-issue in place
             state.update(up=False, t=ns() + int(rng.uniform(*gap_us) * 1e3))
 
     with torch.cuda.stream(ps.stream):

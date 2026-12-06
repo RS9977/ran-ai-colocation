@@ -225,7 +225,10 @@ def check_llm(model_dir, rng, smids, quick):
                 y, _, _ = run_pass_with_stops(ps, ids)
                 row[f"{tag}_vs_hf"] = cmp(y, ref_hf)
                 for rep in range(2):
+                    e0 = ps.escalations
                     yp, n_st, n_rj = run_pass_with_partial_stops(ps, ids, rng, smids=smids)
+                    row[f"{tag}_escalations"] = (row.get(f"{tag}_escalations", 0)
+                                                 + ps.escalations - e0)
                     row.setdefault(f"{tag}_partial_bitwise_equal", []).append(
                         bool(torch.equal(yp, y)))
                     row[f"{tag}_partial_stops"] = row.get(f"{tag}_partial_stops", 0) + n_st

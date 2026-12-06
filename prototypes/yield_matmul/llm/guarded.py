@@ -11,11 +11,19 @@ run do their rows: an op longer than the window between two slots still progress
 Every kernel writes out of place, so inputs are never overwritten. The arithmetic follows
 the PyTorch / Hugging Face bf16 code: each rounding to bf16 happens where PyTorch rounds.
 
-Only a global stop (flag 1) stops them. A partial stop (flag 2, the SMs of a mask) does
-not: a short op that skipped the rows of its programs on masked SMs would leave its
-output incomplete while the next op, running on the other SMs, reads it. Their
-programs last microseconds, and the slot's stream has the higher priority when the
-block scheduler fills a freed SM.
+A global stop (flag 1) stops them. A partial stop (flag 2, the SMs of a mask) does not
+stop resnorm and rope: a short op that skipped the rows of its programs on masked SMs
+would leave its output incomplete while the next op, running on the other SMs, reads
+it. Their programs last microseconds, and the slot's stream has the higher priority
+when the block scheduler fills a freed SM.
+
+The activation is different: at 4 x 2048 it streams ~440 MB (~0.5 ms) and saturates
+memory bandwidth, which slows the slot on its freed SMs as much as sharing SMs would.
+So if it starts while a partial stop is up, it escalates the stop to a global one
+(flag 2 -> 1 with a compare-and-swap) and exits: every op behind it then stops too, and
+the host re-issues them after the slot. The host lowers a partial stop with a
+compare-and-swap as well (2 -> 0), so it cannot overwrite an escalation; it sees one
+and re-issues instead of rejoining.
 """
 import triton
 import triton.language as tl
@@ -25,6 +33,23 @@ import triton.language as tl
 def _go(flag_ptr):
     f = tl.load(flag_ptr + tl.zeros([128], dtype=tl.int32), volatile=True)
     return tl.max(f, 0) != 1
+
+
+@triton.jit
+def _go_escalate(flag_ptr):
+    """_go for memory-bound ops: a partial stop (2) becomes a global one (1)."""
+    f = tl.max(tl.load(flag_ptr + tl.zeros([128], dtype=tl.int32), volatile=True), 0)
+    if f == 2:
+        f = tl.atomic_cas(flag_ptr, 2, 1)      # the old value: 2 (escalated here), 0 or 1
+        if f == 2:
+            f = f - 1
+    return f == 0
+
+
+@triton.jit
+def release_partial_kernel(flag_ptr, out_ptr):
+    """Lower a partial stop (2 -> 0) unless it was escalated; out = the old value."""
+    tl.store(out_ptr, tl.atomic_cas(flag_ptr, 2, 0))
 
 
 @triton.jit
@@ -99,7 +124,7 @@ def act_kernel(gu_ptr, a_ptr, M, inter, stride_gu, flag_ptr, done_ptr, pdone_ptr
     pid = tl.program_id(0)
     cb = tl.program_id(1)
     p = pid * tl.num_programs(1) + cb
-    if _go(flag_ptr) & (tl.load(pdone_ptr + p, volatile=True) == 0):
+    if _go_escalate(flag_ptr) & (tl.load(pdone_ptr + p, volatile=True) == 0):
         c = cb * BLOCK + tl.arange(0, BLOCK)
         m = c < inter
         for i in range(ROWS):

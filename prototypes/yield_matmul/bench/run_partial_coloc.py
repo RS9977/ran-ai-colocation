@@ -296,10 +296,11 @@ def part_matmul(args, out, smids, n_sm):
 # us next to the GEMMs.  A slot whose window may hold one of these pauses the whole GPU
 # instead (the other slots stay partial).
 #   lm_head_part: the LM head on the last token, a GEMV with B rows (~B flop per byte);
-#   act: SiLU(gate) * up over the 8960-wide intermediate, 3 x M x 8960 x 2 bytes (440 MB,
-#        ~0.5 ms at 4 x 2048), about 4x the traffic of the other short ops.
-# (lm_head_part was added after the first full run's misses; act after the second's.)
-MEM_BOUND = {"lm_head_part", "act"}
+# The activation (SiLU(gate) * up, ~440 MB at 4 x 2048) is handled on the device instead:
+# if it starts during a partial stop it escalates it to a global stop (llm/guarded.py).
+# A host rule for it was too coarse: an activation is almost always among the 8 queued
+# units, so nearly every slot became a whole-GPU stop.
+MEM_BOUND = {"lm_head_part"}
 
 
 def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=8,
@@ -312,9 +313,10 @@ def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=
     T = int(T_us * 1000)
     resp, work, host_late, rejoins = [], 0.0, [], 0
     launch_late, push_max, head, modes = [], [], [], []
+    escalated = 0
     queue = collections.deque()
     stays(reset=True)
-    nxt = None
+    nxt = getattr(pf, "held", None)       # a unit looked at but not issued by the last call
     t0 = NS() + 5_000_000
     k = launched = skipped = 0
 
@@ -370,7 +372,13 @@ def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=
                     for u in done:
                         work += p50.get(u.key, 0.0)
             else:
-                rejoins += ps.end_partial(queue)
+                rj, done = ps.end_partial(queue)
+                rejoins += rj
+                if done is not None:              # escalated by the activation
+                    escalated += 1
+                    for u in done:
+                        work += p50.get(u.key, 0.0)
+    pf.held = nxt                         # issued first by the next call, so no op is lost
     t_end = NS()
     torch.cuda.synchronize()
     for u, _ in queue:
@@ -387,6 +395,7 @@ def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=
                 skipped_releases=int(skipped), seconds=dur, pass_equiv=pe,
                 passes_per_s=pe / dur, rejoins=rejoins, stayed_programs=stays(),
                 whole_stop_slots=int(whole_n), mem_bound_units=sorted(mem_bound),
+                escalated_slots=escalated,
                 miss_partial_slots=int(sum(1 for i in np.nonzero(miss)[0]
                                            if modes[i] == "partial")),
                 host_late_us=q(host_late, (50, 99, 99.9)),

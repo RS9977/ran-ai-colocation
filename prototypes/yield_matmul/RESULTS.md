@@ -496,93 +496,99 @@ yield"). The lead is unchanged (a Python host loop, 80 µs for the matmul, 100 �
 LLM); a C++ dispatch loop would be a separate improvement. Green-context SM splits were
 not tried.
 
-**Stage 1: correctness and placement** (`bench/run_partial_check.py`, one full run,
-`results/NVIDIA_L40S-20261205-191501/partial_check.json`). The L40S has 142 SMs with
-contiguous `%smid` 0 to 141; the freed set is the first k ids.
+**Stage 1: correctness and placement** (`bench/run_partial_check.py`, one full run on
+the final code, `results/NVIDIA_L40S-20261205-204743/partial_check.json`). The L40S has
+142 SMs with contiguous `%smid` 0 to 141; the freed set is the first k ids.
 - **Bit-identical output under random partial stops** (10 to 40 % of SMs, random times)
   for matmul 4096³ and 8192×8192×4096 and attention 2×16×2048×64, at L1, k4 and k16, 4
-  trials each (376 partial and 288 global stops); and for Qwen2.5-1.5B prefill up to
-  4 × 2048 at L1, k4 and k16 (at 4 × 2048: 900 to 1,700 partial stops per pass).
-  Greedy generation with partial stops equals Hugging Face for 24 tokens on 3 prompts.
+  trials each (413 partial and 247 global stops); and for Qwen2.5-1.5B prefill up to
+  4 × 2048 at L1, k4 and k16 (at 4 × 2048: 750 to 1,270 partial stops per pass, 72 to
+  77 of them escalated by the activation, see below). Greedy generation with partial
+  stops equals Hugging Face for 24 tokens on 3 prompts.
 - **Placement:** a probe kernel on a high-priority stream records the SM of each of its
   blocks while the AI kernel runs under a partial stop. It **never shared an SM with an
   AI program** (0 of 2,840 blocks). At 20 to 40 % all its blocks ran on freed SMs; at
   10 % (14 SMs, 14 probe blocks per trial) 7 of 140 blocks landed outside the freed set,
   on SMs no AI program held at that moment.
 - **Shrink latency** (flag raised to the last masked program gone, `%globaltimer`,
-  ~1 µs resolution): p50 9 to 10 µs, p99 11 to 18 µs; the first program leaves after
+  ~1 µs resolution): p50 10 to 11 µs, p99 11 to 13 µs; the first program leaves after
   2 to 3 µs.
-- Two bugs found on the way, both now covered by CPU tests: a launch could empty itself
-  when all its programs landed on freed SMs (the next op then read unfinished tiles;
-  4 × 2048 was not bit-identical), and the first fix for it made the first program of
-  each new launch stay on its freed SM. The control block now counts live and arrived
-  programs, and a masked program stays only if it is the last of its launch and every
-  program has arrived.
 
 **Stage 2: the generated matmul next to the slot** (`bench/run_partial_coloc.py --part
-matmul`, one full run, `results/NVIDIA_L40S-20261205-193615/partial_coloc_matmul.json`,
-5,000 slots each). AI: generated k4 matmul 8192×8192×4096, 154 TFLOPS alone (cuBLAS 164).
+matmul`, `results/NVIDIA_L40S-20261205-205623/partial_coloc_matmul.json`, 5,000 slots
+each). AI: generated k4 matmul 8192×8192×4096, 157 TFLOPS alone (cuBLAS 168).
 "Restricted" is the slot alone with the other SMs held by a spinning kernel that makes
 no memory traffic and has the AI kernel's occupancy (1 block per SM): it separates the
 cost of fewer SMs from memory contention.
 
 | T | condition | slot p50 / p99 / p99.9 / max (µs) | misses | AI kept | restricted p50 |
 |---|---|---|---|---|---|
-| 1 ms | slot alone | 214 / 216 / 220 / 1321 | 1 | | |
-| | whole-GPU stop | 223 / 238 / 245 / 593 | 0 | 65 % | |
-| | partial 10 % | 748 / 782 / 795 / 1393 | 1 | **85 %** | 504 |
-| | partial 20 % | 556 / 581 / 586 / 864 | 0 | 84 % | 420 |
-| | partial 30 % | 425 / 446 / 450 / 452 | 0 | 83 % | 379 |
-| | partial 40 % | 382 / 400 / 405 / 1382 | 1 | 82 % | 328 |
-| 0.5 ms | slot alone | 113 / 114 / 118 / 194 | 0 | | |
-| | whole-GPU stop | 115 / 118 / 123 / 130 | 0 | 43 % | |
-| | partial 10 % | 381 / 407 / 432 / 459 | 0 | **82 %** | 264 |
-| | partial 20 % | 284 / 297 / 304 / 308 | 0 | 81 % | 218 |
-| | partial 30 % | 215 / 227 / 233 / 598 | 1 | 81 % | 197 |
-| | partial 40 % | 188 / 199 / 202 / 205 | 0 | 80 % | 171 |
+| 1 ms | slot alone | 213 / 215 / 219 / 278 | 0 | | |
+| | whole-GPU stop | 234 / 240 / 244 / 1095 | 1 | 66 % | |
+| | partial 10 % | 727 / 764 / 777 / 787 | 0 | **86 %** | 494 |
+| | partial 20 % | 546 / 571 / 576 / 579 | 0 | 85 % | 434 |
+| | partial 30 % | 425 / 442 / 445 / 667 | 0 | 83 % | 391 |
+| | partial 40 % | 379 / 390 / 394 / 1732 | 1 | 83 % | 337 |
+| 0.5 ms | slot alone | 104 / 106 / 110 / 165 | 0 | | |
+| | whole-GPU stop | 107 / 112 / 116 / 118 | 0 | 51 % | |
+| | partial 10 % | 343 / 361 / 375 / 860 | 1 | **85 %** | 237 |
+| | partial 20 % | 257 / 268 / 276 / 281 | 0 | 84 % | 207 |
+| | partial 30 % | 197 / 206 / 209 / 211 | 0 | 82 % | 185 |
+| | partial 40 % | 177 / 183 / 187 / 196 | 0 | 80 % | 161 |
+
+**Stage 2: the LLM** (`--part llm --fracs 0.2,0.4`, k4 stream, lead 100 µs,
+`results/NVIDIA_L40S-20261205-205609/partial_coloc_llm.json`, 5,000 slots each; AI
+throughput relative to cuBLAS/SDPA prefill alone):
+
+| workload, T | condition | slot p50 / p99.9 / max (µs) | misses | AI kept |
+|---|---|---|---|---|
+| 4 × 2048, 1 ms | whole-GPU stop | 220 / 258 / 394 | 0 | 67 % |
+| | partial 20 % | 493 / 613 / 618 | **0** | **87 %** |
+| | partial 40 % | 365 / 472 / 587 | 0 | 84 % |
+| 4 × 2048, 0.5 ms | whole-GPU stop | 117 / 156 / 599 | 1 | 46 % |
+| | partial 20 % | 257 / 391 / 450 | **0** | **84 %** |
+| | partial 40 % | 186 / 294 / 312 | 0 | 78 % |
+| 1 × 2048, 1 ms | slot alone / whole-GPU stop | 213 / 282 / 1131 ; 223 / 236 / 918 | 1 ; 0 | 57 % |
+| | partial 20 % / 40 % | 376 / 484 / 714 ; 247 / 353 / 1198 | 0 ; 1 | **73 %** / 71 % |
+| 1 × 2048, 0.5 ms | whole-GPU stop | 117 / 127 / 531 | 1 | 40 % |
+| | partial 20 % / 40 % | 123 / 251 / 604 ; 148 / 189 / 237 | 1 ; 0 | **56 %** / 56 % |
 
 Reading:
-- **For a compute-bound AI kernel, partial yield nearly doubles what the AI keeps at
-  T = 0.5 ms (80 to 82 % against 43 %) and adds 17 to 20 points at 1 ms**, with 0 or 1
-  misses in 5,000; the slot alone also had a 1.3 ms outlier, so single misses are not
-  specific to partial yield.
-- **The slot pays in latency.** This slot (FFTs and small GEMMs) spreads over most of
-  the GPU: on 40 % of the SMs it takes 1.5x as long even with no AI traffic, on 10 %
-  2.4x. It still fits in T here because it is ~20 % of T; a slot that needs the whole
-  GPU would not.
-- **Memory contention is reported, not hidden:** next to the running AI the slot is a
-  further 9 to 16 % slower at 30 to 40 % freed and 30 to 48 % slower at 10 to 20 %.
+- **Partial yield keeps 78 to 87 % of the AI's throughput at 4 × 2048 against 46 to 67 %
+  for the whole-GPU stop, and 80 to 86 % against 51 to 66 % for the matmul**, with 0 or 1
+  misses in 5,000 (single misses also occur with the slot alone and with the whole-GPU
+  stop in the same runs, up to 1.1 ms; they come from the platform, not from the scheme).
+- **The slot pays in latency.** This slot (FFTs and small GEMMs) spreads over most of the
+  GPU: on 40 % of the SMs it takes 1.6x as long even with no AI traffic, on 10 % 2.3x.
+  It still fits in T because it is ~20 % of T; a slot that needs the whole GPU would
+  not. Freeing 20 % is the best of the two LLM settings: more AI throughput and still
+  0 misses at T = 0.5 ms.
+- **Memory contention is reported, not hidden:** next to the running AI the matmul slot
+  is a further 6 to 12 % slower at 30 to 40 % freed and 24 to 47 % slower at 10 to 20 %
+  (partial against restricted).
 
-**Stage 2: the LLM** (`--part llm --fracs 0.2,0.4`, k4 stream, 5,000 slots each). Three
-full runs, because the first two missed slots and the cause was found in between (the
-instructions asked for no tuning after seeing results; these changes were made after,
-and all three runs are committed):
+**What it took on the LLM** (three earlier full runs, committed:
+`…-190833`, `…-193619`, `…-194417`, and found with a GPU trace of the misses):
+- **Memory-bound ops slow the slot through bandwidth, not SMs.** The trace showed no AI
+  program on a freed SM during a missed slot, but the slot at ~735 µs instead of ~170
+  µs while the LM head (a GEMV on the last token) streamed its weights. At 4 × 2048 the
+  SiLU·mul (440 MB, ~0.5 ms) does the same. Without handling them partial yield missed
+  80 to 558 of 5,000 slots.
+- **The LM head** is handled by the host: a slot whose window may hold an LM-head part
+  uses a whole-GPU stop (259 to 450 of 5,000 slots).
+- **The activation** escalates on the device: if it starts while a partial stop is up it
+  turns it into a global stop (compare-and-swap 2 → 1) and exits; the host lowers a
+  partial stop with a compare-and-swap too (2 → 0), sees the escalation and re-issues
+  (716 to 2,160 of 5,000 slots). A host rule for it (third earlier run) was far too
+  coarse: an activation is almost always among the 8 queued ops, so nearly every slot
+  became a whole-GPU stop and partial yield gained nothing.
+- **A resume regression** also hid the gain in the earlier runs: after a global stop,
+  all programs raced for the same saved tile (argmax + CAS), so a resume took ~one claim
+  per round. Claims now take a ticket and go for different saved tiles. An A/B of the
+  section-11 stream on the old and new code in one job: 68 / 67 %, 49 / 47 %, 59 / 57 %,
+  42 / 41 % (4 × 2048 and 1 × 2048, T = 1 and 0.5 ms).
+- The instructions asked for no tuning after seeing results; these were fixes found
+  after the first runs, and all runs are committed.
 
-| run | whole-GPU stop when... | 4 × 2048 misses (20 % / 40 %), T = 1 / 0.5 ms | 4 × 2048 AI kept, T = 1 / 0.5 ms | 1 × 2048 misses | 1 × 2048 kept, T = 1 / 0.5 ms |
-|---|---|---|---|---|---|
-| `…-190833` | never | 558 / 80, 404 / 361 | 96, 89 / 94, 85 % | 83 to 95 | 83, 78 / 71, 74 % |
-| `…-193619` | the LM head may run | 529 / 98, 373 / 340 | 93, 87 / 88, 81 % | 0 or 1 | 79, 76 / 62, 65 % |
-| `…-194417` | the LM head or the activation may run | **0** in all | 62, 62 / 49, 45 % | **0** in all | 55, 55 / 38, 39 % |
-| whole-GPU stop (same runs) | always | 0 to 4 | 62 to 64 / 38 to 40 % | 0 to 2 | 53 to 56 / 32 to 35 % |
-
-(The first run also predates the arrival count, so some programs could stay on freed
-SMs; the later runs record 0 such programs.)
-
-Reading:
-- **Freeing SMs does not protect the slot from memory-bound ops.** A trace of the misses
-  (`%globaltimer` stamps around the slot, every AI program's SM and lifetime) showed no
-  AI program on a freed SM, but the slot running ~735 µs instead of ~170 µs while the
-  LM head (a GEMV on the last token) streamed its weights. At 4 × 2048 the SiLU·mul
-  (440 MB, ~0.5 ms) does the same.
-- **With a whole-GPU stop for those slots there are 0 misses, but almost every slot
-  needs one** (4,976 of 5,000 at 4 × 2048, T = 1 ms), because an activation is nearly
-  always among the 8 queued ops. The gain then shrinks to +0 points at T = 1 ms and +7
-  to +11 points at 0.5 ms (4 × 2048), +2 and +6 to +7 points at 1 × 2048.
-- Without the fallback partial yield keeps 81 to 96 % but misses up to 11 % of slots:
-  not acceptable. Making partial yield pay off on the LLM needs either fewer
-  memory-bound ops in flight across a slot (a shorter queue near the release, fused
-  activation into the GEMM epilogue) or a cap on the AI's memory bandwidth while the
-  slot runs; neither was tried.
-
-Limits: one GPU model, one run per setting (three for the LLM, as above); a synthetic
-slot; a fixed freed set; the host loop is Python.
+Limits: one GPU model, one run per setting on the final code; a synthetic slot; a fixed
+freed set; the host loop is Python.

@@ -197,3 +197,38 @@ def test_live_count_keeps_a_launch_from_emptying():
 def test_aux_is_not_specialized():
     src, _ = T.transform_source(EXAMPLES, "matmul_kernel")
     assert '@triton.jit(do_not_specialize=["_yp_aux", "_yp_expect"])' in src
+
+
+def test_claims_spread_over_pending_tiles():
+    # concurrent claimers take tickets so they do not all CAS the same entry
+    src, _ = T.transform_source(EXAMPLES, "matmul_kernel")
+    nxt = src[src.index("def _yp_next"):]
+    assert "tl.atomic_add(ctrl + 5, 1) % cnt" in nxt
+    assert "tl.cumsum(has, 0) == t + 1" in nxt
+    assert "tl.argmax(v, 0)" not in nxt
+
+
+def test_activation_escalates_and_host_releases_with_cas():
+    import pathlib
+    g = (pathlib.Path(__file__).parent.parent / "llm" / "guarded.py").read_text()
+    act = g[g.index("def act_kernel"):]
+    assert "_go_escalate(flag_ptr)" in act
+    esc = g[g.index("def _go_escalate"):g.index("def release_partial_kernel")]
+    assert "tl.atomic_cas(flag_ptr, 2, 1)" in esc
+    rel = g[g.index("def release_partial_kernel"):g.index("def resnorm_kernel")]
+    assert "tl.atomic_cas(flag_ptr, 2, 0)" in rel
+    # the other short ops keep running under a partial stop
+    for k in ("def resnorm_kernel", "def rope_kernel"):
+        body = g[g.index(k):]
+        body = body[:body.index("@triton.jit") if "@triton.jit" in body else len(body)]
+        assert "_go(flag_ptr)" in body and "_go_escalate" not in body
+
+
+def test_no_prune_while_a_partial_stop_is_up():
+    # an escalated op exits early; its ended launch must not be taken as complete
+    import pathlib
+    p = (pathlib.Path(__file__).parent.parent / "llm" / "preempt.py").read_text()
+    prune = p[p.index("def prune"):p.index("def raise_stop")]
+    assert "if self.partial_up:\n            return []" in prune
+    end = p[p.index("def end_partial"):p.index("def _rejoin")]
+    assert end.index("self.partial_up = False") < end.index("check_and_reissue")
