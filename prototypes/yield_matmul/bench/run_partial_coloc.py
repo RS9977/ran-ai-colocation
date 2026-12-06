@@ -1,0 +1,485 @@
+"""Partial yield, stage 2: the slot next to AI work that frees only some SMs.
+
+A host loop releases the slot (the CUDA graph of stage 1b) every T on a high-priority
+stream, as in sections 7 and 11.  `lead` µs before each release the AI is stopped:
+
+  whole      every program stops (flag 1); the AI resumes after the slot
+  partial_f  only the programs on a fixed set of SMs (a fraction f of them) stop
+             (flag 2); the other SMs keep working through the slot; after the slot,
+             programs for the freed SMs rejoin the running op
+  restricted_f  (matmul part) no AI; the same SMs are left free and the others are
+             held by a blocker kernel that computes from shared memory and registers
+             only (no memory traffic): the slot's time on that many SMs, without
+             memory contention.  partial_f minus restricted_f is the contention.
+
+--part matmul : the generated 8192x8192x4096 matmul (k4), launched back to back
+--part llm    : Qwen2.5-1.5B prefill through the stoppable stream (k4), 1x2048 and
+                4x2048; `whole` is the stoppable stream of section 11 (pre_k4)
+Reported per condition: slot response quantiles and misses at T, AI throughput.
+Writes results/<tag>/partial_coloc_<part>.json.  Run on a GPU node only.
+"""
+import argparse
+import faulthandler
+import collections
+import gc
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+import triton
+import triton.language as tl
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+from run_partial_check import sm_ids  # noqa: E402
+from run_stage1 import env_info, q  # noqa: E402
+from run_stage1b import Slot, spin_until, wait_event  # noqa: E402
+from run_stage2 import mm_problem  # noqa: E402
+from yieldpass import SharedState, Yieldable  # noqa: E402
+from yieldpass.examples import matmul_kernel  # noqa: E402
+from yieldpass.runtime import stays  # noqa: E402
+from yieldpass.transform import CTRL_WORDS  # noqa: E402
+
+NS = time.perf_counter_ns
+PLANS = ((1000.0, 200.0), (500.0, 100.0))       # (T, slot target), as in sections 7 and 11
+GUARD_NS = 80_000                               # no host issue within 80 µs of a release
+
+
+@triton.jit
+def blocker_kernel(flag_ptr, mask_ptr, a_ptr, out_ptr, BM: tl.constexpr, BK: tl.constexpr,
+                   BK2: tl.constexpr):
+    """Holds an SM like an AI program (about as much shared memory and as many
+    registers) without memory traffic: operands are loaded once, then tensor-core
+    work on them until the flag is raised.  Programs on SMs in the mask exit at once."""
+    z = tl.zeros([128], dtype=tl.int32)
+    s = tl.inline_asm_elementwise("mov.u32 $0, %smid;", "=r,r", [z], dtype=tl.int32,
+                                  is_pure=True, pack=1)
+    if tl.max(tl.load(mask_ptr + s), 0) == 0:
+        # two operand pairs held in shared memory: 2 * BM*BK + 2 * BM*BK2 halves
+        r = tl.arange(0, BM)
+        a = tl.load(a_ptr + r[:, None] * BK + tl.arange(0, BK)[None, :])
+        b = tl.load(a_ptr + tl.arange(0, BK)[:, None] * BM + r[None, :])
+        c = tl.load(a_ptr + r[:, None] * BK2 + tl.arange(0, BK2)[None, :])
+        d = tl.load(a_ptr + tl.arange(0, BK2)[:, None] * BM + r[None, :])
+        acc = tl.zeros([BM, BM], dtype=tl.float32)
+        f = tl.max(tl.load(flag_ptr + z, volatile=True), 0)
+        while f == 0:
+            acc = tl.dot(a, b, acc)
+            acc = tl.dot(c, d, acc)
+            f = tl.max(tl.load(flag_ptr + z, volatile=True), 0)
+        tl.store(out_ptr + tl.program_id(0), tl.sum(tl.sum(acc, 1), 0))
+
+
+def _resources(k):
+    try:
+        return dict(n_regs=int(k.n_regs), shared_bytes=int(k.metadata.shared))
+    except Exception as e:                       # differs between Triton versions
+        return dict(error=repr(e))
+
+
+def run_restricted(slot, n_slots, T_us, freed, n_sm, shared):
+    """The slot alone, with the SMs outside `freed` held by the blocker."""
+    from yieldmm.runtime import DeviceFlag
+    bs = torch.cuda.Stream(priority=0)
+    flag = DeviceFlag(torch.device("cuda"), bs)
+    a = torch.randn(128 * 256, device="cuda", dtype=torch.float16)
+    out = torch.zeros(n_sm, device="cuda")
+    mask = torch.zeros_like(shared.mask)
+    mask[freed] = 1
+    torch.cuda.synchronize()
+    with torch.cuda.stream(bs):
+        k = blocker_kernel[(n_sm,)](flag, mask, a, out, BM=128, BK=128, BK2=64, num_warps=8,
+                                    num_stages=1)
+    spin_until(NS() + 2_000_000)
+    r = run_mm("alone", slot, n_slots, T_us, None, 0.0, [], None)
+    flag.set(1)
+    torch.cuda.synchronize()
+    r.update(cond="restricted", freed_smids=freed, blocker=_resources(k))
+    return r
+
+
+# ---- the generated matmul ---------------------------------------------------------------
+class MatmulFeed:
+    """Back-to-back launches of the generated matmul, two in flight, each with a fresh
+    control block (a rejoin may run late; it must never see a reused block)."""
+
+    def __init__(self, ymm, problem, shared, poll):
+        self.ymm, self.shared, self.poll = ymm, shared, poll
+        self.grid, self.args, self.kw = problem[0], problem[1], problem[2]
+        self.flop_tile = 2.0 * 128 * 128 * problem[1][5]
+        self.q = collections.deque()
+
+    def launch(self):
+        with torch.cuda.stream(self.shared.stream):
+            ctrl = torch.zeros(CTRL_WORDS, dtype=torch.int32, device="cuda")
+            yl = self.ymm.bind(self.grid, *self.args, poll_every=self.poll, shared=self.shared,
+                               ctrl=ctrl, **self.kw)
+            yl.track_start = True
+            yl.start(clear_flag=False)
+            self.last_compiled = yl.compiled
+            e = torch.cuda.Event()
+            e.record()
+        self.q.append((yl, e))
+
+    def fill(self, n=2):
+        """Credit finished launches, keep n in flight; returns flop finished."""
+        f = 0.0
+        while self.q and self.q[0][1].query():
+            yl, _ = self.q.popleft()
+            f += yl.n_tiles * self.flop_tile
+        while len(self.q) < n:
+            self.launch()
+        return f
+
+    def running(self):
+        for yl, e in self.q:
+            if not e.query():
+                return yl
+        return None
+
+    def drain_credit(self):
+        torch.cuda.synchronize()
+        return sum(int(yl.done.item()) * self.flop_tile for yl, _ in self.q)
+
+
+def mm_alone(feed, seconds=3.0):
+    feed.fill()
+    torch.cuda.synchronize()
+    t0, f = NS(), 0.0
+    while NS() - t0 < seconds * 1e9:
+        f += feed.fill()
+    f += feed.drain_credit()
+    feed.q.clear()
+    return f / ((NS() - t0) / 1e9) / 1e12
+
+
+def cublas_alone(seconds=3.0):
+    a = torch.randn(8192, 4096, device="cuda", dtype=torch.float16)
+    b = torch.randn(4096, 8192, device="cuda", dtype=torch.float16)
+    for _ in range(3):
+        a @ b
+    torch.cuda.synchronize()
+    t0, n = NS(), 0
+    while NS() - t0 < seconds * 1e9:
+        a @ b
+        n += 1
+        if n % 4 == 0:
+            torch.cuda.synchronize()
+    torch.cuda.synchronize()
+    return n * 2.0 * 8192 * 8192 * 4096 / ((NS() - t0) / 1e9) / 1e12
+
+
+def run_mm(cond, slot, n_slots, T_us, feed, lead_us, freed, rs):
+    sh = feed.shared if feed is not None else None
+    T = int(T_us * 1000)
+    resp, late, rejoins, flop = [], 0, 0, 0.0
+    if cond == "partial":
+        sh.set_mask(freed)
+    if cond != "alone":
+        stays(reset=True)
+        flop += feed.fill()
+    t0 = NS() + 5_000_000
+    k = launched = skipped = 0
+    while launched < n_slots:
+        r = t0 + k * T
+        stop_at = r - int(lead_us * 1000)
+        if cond != "alone":
+            while NS() < stop_at:
+                flop += feed.fill()
+        if cond == "whole":
+            sh.flag.set(1)
+            for _, e in feed.q:                  # every queued launch has exited
+                wait_event(e)
+            if NS() > r:
+                late += 1
+        elif cond == "partial":
+            sh.flag.post(2)
+        spin_until(r)
+        slot.launch()
+        wait_event(slot.ev)
+        t_done = NS()
+        resp.append((t_done - r) / 1e3)
+        launched += 1
+        k_next = max(k + 1, -(-(t_done - t0) // T))
+        skipped += k_next - k - 1
+        k = k_next
+        if cond == "whole":
+            # finished launches are credited; unfinished ones are resumed in order
+            torch.cuda.synchronize()
+            old = list(feed.q)
+            feed.q.clear()
+            sh.flag.set(0)
+            for yl, _ in old:
+                if int(yl.done.item()) >= yl.n_tiles:
+                    flop += yl.n_tiles * feed.flop_tile
+                else:
+                    with torch.cuda.stream(sh.stream):
+                        yl._launch()
+                        e = torch.cuda.Event()
+                        e.record()
+                    feed.q.append((yl, e))
+        elif cond == "partial":
+            sh.flag.post(0)
+            yl = feed.running()
+            if yl is not None:
+                e = torch.cuda.Event()
+                e.record(sh.flag.side)
+                rs.wait_event(e)
+                rs.wait_event(yl.ev_start)
+                yl.rejoin(len(freed), rs)
+                yl.ctrl.record_stream(rs)
+                rejoins += 1
+    t_end = NS()
+    if cond != "alone":
+        flop += feed.drain_credit()
+        feed.q.clear()
+        torch.cuda.synchronize()
+    else:
+        slot.stream.synchronize()             # a blocker may be holding SMs
+    resp = np.asarray(resp)
+    return dict(cond=cond, period_us=T_us, n=n_slots, lead_us=lead_us,
+                freed_frac=len(freed) / max(1, sh.programs) if cond == "partial" else None,
+                freed_smids=freed if cond == "partial" else None,
+                response_us=q(resp, (50, 99, 99.9)), miss_at_T=int((resp > T_us).sum()),
+                skipped_releases=int(skipped), ai_tflops=flop / ((t_end - t0) / 1e9) / 1e12,
+                slot_started_late=late, rejoins=rejoins,
+                stayed_programs=stays() if cond != "alone" else None)
+
+
+def part_matmul(args, out, smids, n_sm):
+    hi = torch.cuda.Stream(priority=-1)
+    ai = torch.cuda.Stream(priority=0)
+    rs = torch.cuda.Stream(priority=0)
+    shared = SharedState(torch.device("cuda"), ai)
+    ymm = Yieldable(matmul_kernel)
+    feed = MatmulFeed(ymm, mm_problem(8192, 8192, 4096, seed=5), shared, 4)
+    out["ai_alone_tflops_cublas"] = cublas_alone()
+    out["ai_alone_tflops_generated_k4"] = mm_alone(feed)
+    out["ai_kernel_resources"] = _resources(feed.last_compiled)
+    print("alone TFLOPS: cuBLAS %.1f, generated k4 %.1f" % (
+        out["ai_alone_tflops_cublas"], out["ai_alone_tflops_generated_k4"]), flush=True)
+    n = 500 if args.quick else 5000
+    lead = 80.0                                   # section 7's lead for k4
+    out["runs"] = []
+    for T_us, slot_us in PLANS:
+        slot = Slot(slot_us, hi)
+        sets = [smids[:max(1, int(round(f * n_sm)))] for f in (0.1, 0.2, 0.3, 0.4)]
+        plan = ([("alone", [])] + [("whole", [])] + [("partial", fs) for fs in sets]
+                + [("restricted", fs) for fs in sets])
+        for cond, freed in plan:
+            gc.collect()
+            gc.disable()
+            if cond == "restricted":
+                r = run_restricted(slot, n, T_us, freed, n_sm, shared)
+            else:
+                if cond != "alone":                  # untimed warm-up of every code path
+                    run_mm(cond, slot, 100, T_us, feed, lead, freed, rs)
+                r = run_mm(cond, slot, n, T_us, feed, lead, freed, rs)
+            gc.enable()
+            r["slot_alone_graph_us"] = slot.alone_us
+            r["frac_of_cublas_alone"] = r["ai_tflops"] / out["ai_alone_tflops_cublas"]
+            r["frac_of_generated_alone"] = r["ai_tflops"] / out["ai_alone_tflops_generated_k4"]
+            if cond in ("partial", "restricted"):
+                r["cond"] = f"{cond}_{round(100 * len(freed) / n_sm)}"
+            out["runs"].append(r)
+            print("run", json.dumps({k: r[k] for k in ("cond", "period_us", "miss_at_T",
+                                                       "ai_tflops", "frac_of_cublas_alone")}),
+                  json.dumps(r["response_us"]), flush=True)
+
+
+# ---- the LLM --------------------------------------------------------------------------
+# Units bound by memory bandwidth, not by SMs.  Freeing SMs does not protect a slot from
+# them: a traced 1x2048 run showed the slot at ~735 us next to the LM head against ~170
+# us next to the GEMMs.  A slot whose window may hold one of these pauses the whole GPU
+# instead (the other slots stay partial).
+#   lm_head_part: the LM head on the last token, a GEMV with B rows (~B flop per byte);
+#   act: SiLU(gate) * up over the 8960-wide intermediate, 3 x M x 8960 x 2 bytes (440 MB,
+#        ~0.5 ms at 4 x 2048), about 4x the traffic of the other short ops.
+# (lm_head_part was added after the first full run's misses; act after the second's.)
+MEM_BOUND = {"lm_head_part", "act"}
+
+
+def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=8,
+                    mem_bound=MEM_BOUND):
+    """Partial yield for the LLM: at the lead, the freed SMs' programs leave and the
+    others keep working (more units are issued until GUARD_NS before the release); after
+    the slot, programs rejoin the running long op.  If a memory-bound unit is queued (or
+    next) at the lead, this slot uses a whole-GPU stop instead (flag 1, as run_pre)."""
+    ps = pf.ps
+    T = int(T_us * 1000)
+    resp, work, host_late, rejoins = [], 0.0, [], 0
+    launch_late, push_max, head, modes = [], [], [], []
+    queue = collections.deque()
+    stays(reset=True)
+    nxt = None
+    t0 = NS() + 5_000_000
+    k = launched = skipped = 0
+
+    def credit():
+        nonlocal work
+        for u in ps.prune(queue):
+            work += p50.get(u.key, 0.0)
+
+    with torch.cuda.stream(ai):
+        while launched < n_slots:
+            r = t0 + k * T
+            stop_at = r - int(lead_us * 1000)
+            while NS() < stop_at:
+                credit()
+                if len(queue) < depth and NS() < stop_at - GUARD_NS:
+                    ps.push(queue, nxt or pf.next())
+                    nxt = None
+            host_late.append((NS() - stop_at) / 1e3)
+            if nxt is None:
+                nxt = pf.next()
+            whole = nxt.key in mem_bound or any(
+                u.key in mem_bound and not e.query() for u, e in queue)
+            pm = 0
+            if whole:
+                stopped = ps.raise_stop(queue)
+                while NS() < r:
+                    pass
+            else:
+                ps.raise_partial()
+                while NS() < r:                      # the other SMs keep working
+                    credit()
+                    if (len(queue) < depth and NS() < r - GUARD_NS
+                            and nxt.key not in mem_bound):
+                        tp = NS()
+                        ps.push(queue, nxt)
+                        nxt = pf.next()
+                        pm = max(pm, NS() - tp)
+            launch_late.append((NS() - r) / 1e3)
+            push_max.append(pm / 1e3)
+            head.append(queue[0][0].key if queue else "")
+            modes.append("whole" if whole else "partial")
+            slot.launch()
+            wait_event(slot.ev)
+            t_done = NS()
+            resp.append((t_done - r) / 1e3)
+            launched += 1
+            k_next = max(k + 1, -(-(t_done - t0) // T))
+            skipped += k_next - k - 1
+            k = k_next
+            if whole:
+                if stopped:
+                    done, queue = ps.check_and_reissue(queue)
+                    for u in done:
+                        work += p50.get(u.key, 0.0)
+            else:
+                rejoins += ps.end_partial(queue)
+    t_end = NS()
+    torch.cuda.synchronize()
+    for u, _ in queue:
+        work += p50.get(u.key, 0.0)
+    dur = (t_end - t0) / 1e9
+    resp = np.asarray(resp)
+    miss = resp > T_us
+    late_miss = [dict(resp=float(resp[i]), launch_late=launch_late[i], push_max=push_max[i],
+                      head=head[i], mode=modes[i]) for i in np.nonzero(miss)[0][:40]]
+    pe = work / pass_work
+    whole_n = sum(m == "whole" for m in modes)
+    return dict(cond=None, period_us=T_us, n=n_slots, lead_us=lead_us,
+                response_us=q(resp, (50, 99, 99.9)), miss_at_T=int(miss.sum()),
+                skipped_releases=int(skipped), seconds=dur, pass_equiv=pe,
+                passes_per_s=pe / dur, rejoins=rejoins, stayed_programs=stays(),
+                whole_stop_slots=int(whole_n), mem_bound_units=sorted(mem_bound),
+                miss_partial_slots=int(sum(1 for i in np.nonzero(miss)[0]
+                                           if modes[i] == "partial")),
+                host_late_us=q(host_late, (50, 99, 99.9)),
+                launch_late_us=q(launch_late, (50, 99, 99.9)),
+                push_max_us=q(push_max, (50, 99, 99.9)), misses=late_miss)
+
+
+def part_llm(args, out, smids, n_sm):
+    from llm.preempt import PreemptStream
+    from llm.qwen import Qwen2, load_kernels
+    from run_llm_coloc import Feeder, PreFeeder, calibrate, calibrate_pre, run_pre
+    model = Qwen2(args.model)
+    kernels = load_kernels()
+    hi = torch.cuda.Stream(priority=-1)
+    ai = torch.cuda.Stream(priority=0)
+    n = 1000 if args.quick else 5000
+    lead = 100.0                                  # section 11's lead for k4
+    fracs = [float(f) for f in args.fracs.split(",")]
+    out["fracs"], out["workloads"] = fracs, []
+    for B, S in ([(1, 2048)] if args.quick else [(1, 2048), (4, 2048)]):
+        ids = torch.randint(0, 150000, (B, S), device="cuda")
+        wl = dict(B=B, S=S, tokens_per_pass=B * S, runs=[], alone_passes_per_s={})
+        with torch.no_grad():
+            torch_feed = Feeder(model, ids, "torch")
+            _, pps, _ = calibrate(torch_feed, ai, 2 if args.quick else 5)
+            wl["alone_passes_per_s"]["torch"] = pps
+            whole = PreFeeder(PreemptStream(model, kernels, ai, poll_every=4), ids)
+            part = PreFeeder(PreemptStream(model, kernels, ai, poll_every=4), ids)
+            part.ps.enable_partial(smids[:1])
+            cal = {}
+            for nm, pf in (("whole", whole), ("partial", part)):
+                p50, pw, pps = calibrate_pre(pf, ai, 2 if args.quick else 5)
+                cal[nm] = (p50, pw)
+                wl["alone_passes_per_s"][nm] = pps
+            print(f"B={B} S={S} alone tok/s:",
+                  {k: round(v * B * S) for k, v in wl["alone_passes_per_s"].items()}, flush=True)
+            for T_us, slot_us in PLANS:
+                slot = Slot(slot_us, hi)
+                plan = [("alone", None), ("whole", None)] + [
+                    ("partial", smids[:max(1, int(round(f * n_sm)))]) for f in fracs]
+                for cond, freed in plan:
+                    gc.collect()
+                    gc.disable()
+                    if cond == "alone":
+                        r = run_mm("alone", slot, n, T_us, None, 0.0, [], None)
+                        r.update(passes_per_s=0.0)
+                    elif cond == "whole":
+                        run_pre(slot, 200, T_us, whole, ai, lead, *cal["whole"])   # warm-up
+                        r = run_pre(slot, n, T_us, whole, ai, lead, *cal["whole"])
+                    else:
+                        part.ps.enable_partial(freed)
+                        run_partial_pre(slot, 200, T_us, part, ai, lead, *cal["partial"])
+                        r = run_partial_pre(slot, n, T_us, part, ai, lead, *cal["partial"])
+                        r["freed_smids"] = freed
+                    gc.enable()
+                    r["cond"] = (cond if cond != "partial"
+                                 else f"partial_{round(100 * len(freed) / n_sm)}")
+                    r["slot_alone_graph_us"] = slot.alone_us
+                    r["tokens_per_s"] = r["passes_per_s"] * B * S
+                    r["frac_of_cublas_alone"] = (r["passes_per_s"]
+                                                 / wl["alone_passes_per_s"]["torch"])
+                    r.pop("worst_slots", None)
+                    wl["runs"].append(r)
+                    print("run", json.dumps({k: r[k] for k in (
+                        "cond", "period_us", "miss_at_T", "tokens_per_s", "frac_of_cublas_alone")}),
+                          json.dumps(r["response_us"]), flush=True)
+                    torch.cuda.synchronize()
+        out["workloads"].append(wl)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--part", choices=("matmul", "llm"), required=True)
+    ap.add_argument("--fracs", default="0.2,0.3", help="SM fractions for --part llm")
+    ap.add_argument("--model", default=os.path.join(HERE, "..", "models", "Qwen2.5-1.5B"))
+    ap.add_argument("--quick", action="store_true")
+    args = ap.parse_args()
+    faulthandler.dump_traceback_later(120, repeat=True)   # where a hang is, in the log
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.manual_seed(0)
+    out = dict(env=env_info(), part=args.part)
+    n_sm = torch.cuda.get_device_properties(0).multi_processor_count
+    smids = sm_ids(n_sm)
+    out["sm_count"], out["smids"] = n_sm, smids
+    (part_matmul if args.part == "matmul" else part_llm)(args, out, smids, n_sm)
+    tag = f"{out['env']['gpu'].replace(' ', '_')}-{time.strftime('%Y%m%d-%H%M%S')}"
+    d = os.path.join(HERE, "..", "results", tag)
+    os.makedirs(d, exist_ok=True)
+    name = f"partial_coloc_{args.part}.json"
+    with open(os.path.join(d, name), "w") as f:
+        json.dump(out, f, indent=1)
+    print("wrote", os.path.join(d, name))
+
+
+if __name__ == "__main__":
+    main()

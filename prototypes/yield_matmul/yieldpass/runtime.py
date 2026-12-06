@@ -9,13 +9,42 @@ import sys
 
 import torch
 
-from .transform import transform_source
+from .transform import CTRL_WORDS, NSLOT, transform_source
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from yieldmm.runtime import DeviceFlag  # noqa: E402
 
 GEN_DIR = os.path.join(os.path.dirname(__file__), "..", ".yieldpass_generated")
 L1_POLL = 1 << 20          # one chunk per tile: poll only between tiles
+SCRATCH_STRIDE_MAX = 17408  # floats per scratch slot (a 128x128 fp32 tile plus rows)
+MASK_WORDS = 1024           # per-SM stop mask, indexed by %smid
+
+
+_POOLS = {}
+
+
+def pool(device):
+    """Scratch slots shared by every launch on a device: (busy flags + pick counter,
+    scratch).  A slot is reserved atomically by the program that saves into it and
+    released by the program that resumes from it, so launches running at the same time
+    on different streams can share the pool."""
+    key = torch.device(device).index or 0
+    if key not in _POOLS:
+        _POOLS[key] = (torch.zeros(NSLOT + 2, dtype=torch.int32, device=device),
+                       torch.empty(NSLOT * SCRATCH_STRIDE_MAX, dtype=torch.float32,
+                                   device=device))
+    return _POOLS[key]
+
+
+def stays(device="cuda", reset=False):
+    """Programs that ignored a mask stop because they were the last of their launch."""
+    sl = pool(device)[0]
+    torch.cuda.synchronize(device)
+    v = int(sl[NSLOT + 1].item())
+    if reset:
+        sl[NSLOT + 1].zero_()
+        torch.cuda.synchronize(device)
+    return v
 
 
 def _on(stream):
@@ -59,41 +88,64 @@ class Yieldable:
 
     def bind(self, grid, *args, poll_every=4, programs=None, stream=None, shared=None,
              ctrl=None, **kwargs):
-        """ctrl: optional (counter, done) int32 pair, already zero, owned by the caller."""
+        """ctrl: optional control block (CTRL_WORDS int32), already zero, owned by the
+        caller."""
         return YieldLaunch(self, grid, args, kwargs, poll_every, programs, stream, shared, ctrl)
 
 
 class SharedState:
-    """Control buffers and stop flag shared by many launches on one stream.
+    """Control buffers, stop flag and SM mask shared by many launches on one stream.
 
     A model runs hundreds of yieldable kernels one after another on the same stream;
-    only one is in flight at a time, so they can share the tile counter, the resume
-    records, the scratch area and the flag instead of allocating them per launch.
+    they share the flag, the mask and the scratch pool, and take their control blocks
+    from a ring (or the caller gives one per launch).
     """
 
     RING = 512
 
-    def __init__(self, device, stream, programs=None, scratch_floats=1 << 22):
+    def __init__(self, device, stream, programs=None):
         self.programs = programs or torch.cuda.get_device_properties(device).multi_processor_count
         self.stream = stream
-        # (tile counter, tiles done) per launch, in a ring: a scheduler can check after a
-        # stop that every earlier launch ran to completion, with one device-to-host copy
-        self.ctrl = torch.zeros(self.RING, 2, dtype=torch.int32, device=device)
+        # one control block per launch, in a ring: a scheduler can check after a stop
+        # that every earlier launch ran to completion (column 1) with one copy
+        self.ctrl = torch.zeros(self.RING, CTRL_WORDS, dtype=torch.int32, device=device)
         self.next_row = 0
-        self.redo = torch.full((self.programs,), -1, dtype=torch.int32, device=device)
-        self.redo_k = torch.zeros(self.programs, dtype=torch.int32, device=device)
-        self.scratch = torch.empty(scratch_floats, dtype=torch.float32, device=device)
+        self.slots, self.scratch = pool(device)
         self.flag = DeviceFlag(device, stream)
-        # True while a launch may have saved state that was never resumed; a launch that
-        # ran to completion leaves every resume record at -1, so the next start() need
-        # not reset them.  A scheduler that always resumes what it stopped turns the reset
-        # off: a start() queued behind a launch that is stopped again would erase its state
-        self.dirty = False
-        self.reset_redo = True
+        self.mask = torch.zeros(MASK_WORDS, dtype=torch.int32, device=device)
+        self.trace = torch.zeros(8, dtype=torch.int64, device=device)
+        self.tracing = False
+
+    def set_mask(self, smids):
+        """SMs whose programs stop while the flag is 2 (partial stop)."""
+        m = torch.zeros(MASK_WORDS, dtype=torch.int32)
+        m[list(smids)] = 1
+        self.mask.copy_(m)
+        torch.cuda.synchronize()
+
+    def post_mask(self, smids):
+        """Change the mask without synchronizing, ordered on the flag's stream (before
+        a later flag.post).  The pinned copy is kept until the next change."""
+        m = torch.zeros(MASK_WORDS, dtype=torch.int32)
+        m[list(smids)] = 1
+        self._mask_host = m.pin_memory()
+        with torch.cuda.stream(self.flag.side):
+            self.mask.copy_(self._mask_host, non_blocking=True)
+
+    def enable_trace(self, rows=1 << 16):
+        """Every program writes one row: SM id, start, end (ns), 2*tiles + saved."""
+        self.trace = torch.zeros(8 + 4 * rows, dtype=torch.int64, device=self.mask.device)
+        self.tracing = True
+
+    def read_trace(self):
+        t = self.trace.cpu()
+        n = int(t[0])
+        return t[8:8 + 4 * n].view(n, 4).numpy()
 
 
 class YieldLaunch:
-    """One grid's worth of work that can be stopped and resumed any number of times."""
+    """One grid's worth of work that can be stopped and resumed any number of times,
+    wholly (flag 1) or on the SMs of the mask (flag 2)."""
 
     def __init__(self, yk, grid, args, kwargs, poll_every, programs, stream, shared=None,
                  ctrl=None):
@@ -108,62 +160,60 @@ class YieldLaunch:
         env.update(self.kwargs)
         stride = eval(yk.stride_code, {"math": math}, env)   # noqa: S307
         self.scratch_stride = int(stride)
+        assert self.scratch_stride <= SCRATCH_STRIDE_MAX, "scratch slot too small"
         self.launches = 0
+        if shared is None:
+            shared = SharedState(dev, stream or torch.cuda.current_stream(dev), programs)
         self.shared = shared
-        if shared is not None:
-            self.programs, self.stream = shared.programs, shared.stream
-            assert shared.scratch.numel() >= self.programs * self.scratch_stride, "scratch"
-            for k in ("redo", "redo_k", "scratch", "flag"):
-                setattr(self, k, getattr(shared, k))
-            self.prezeroed = ctrl is not None
-            if ctrl is None:
-                self.row = shared.next_row
-                shared.next_row = (shared.next_row + 1) % shared.RING
-                ctrl = shared.ctrl[self.row]
-            self.ctrl = ctrl
-            self.counter, self.done = self.ctrl[0:1], self.ctrl[1:2]
-            return
-        self.programs = programs or torch.cuda.get_device_properties(dev).multi_processor_count
-        self.stream = stream or torch.cuda.current_stream(dev)
-        self.counter = torch.zeros(1, dtype=torch.int32, device=dev)
-        self.done = torch.zeros(1, dtype=torch.int32, device=dev)
-        self.redo = torch.full((self.programs,), -1, dtype=torch.int32, device=dev)
-        self.redo_k = torch.zeros(self.programs, dtype=torch.int32, device=dev)
-        self.scratch = torch.empty(self.programs * self.scratch_stride, dtype=torch.float32,
-                                   device=dev)
-        self.flag = DeviceFlag(dev, self.stream)
-        self.launches = 0
+        self.programs, self.stream = shared.programs, shared.stream
+        self.slots, self.scratch, self.flag = shared.slots, shared.scratch, shared.flag
+        self.prezeroed = ctrl is not None
+        if ctrl is None:
+            self.row = shared.next_row
+            shared.next_row = (shared.next_row + 1) % shared.RING
+            ctrl = shared.ctrl[self.row]
+        self.ctrl = ctrl
+        self.counter, self.done = self.ctrl[0:1], self.ctrl[1:2]
+        self.track_start, self.ev_start = False, None
+        self.expect = 0
 
-    def _launch(self):
-        with _on(self.stream):
-            self.kernel[(self.programs,)](
+    def _launch(self, programs=None, stream=None, aux=0):
+        sh = self.shared
+        if not aux:                            # arrivals the launch's programs expect
+            self.expect += programs or self.programs
+        with _on(stream or self.stream):
+            self.compiled = self.kernel[(programs or self.programs,)](
                 *self.args, **self.kwargs,
-                _yp_counter=self.counter, _yp_done=self.done, _yp_redo=self.redo,
-                _yp_redo_k=self.redo_k, _yp_scratch=self.scratch, _yp_flag=self.flag,
+                _yp_ctrl=self.ctrl, _yp_slots=self.slots, _yp_scratch=self.scratch,
+                _yp_flag=self.flag, _yp_mask=sh.mask, _yp_trace=sh.trace,
                 _yp_n_tiles=self.n_tiles, _yp_g0=self.g0, _yp_g1=self.g1,
-                _yp_scratch_stride=self.scratch_stride, _YP_POLL=self.poll)
+                _yp_scratch_stride=self.scratch_stride, _yp_aux=aux, _yp_expect=self.expect,
+                _YP_POLL=self.poll,
+                _YP_NSLOT=NSLOT, _YP_TRACE=sh.tracing)
         self.launches += 1
 
-    def start(self):
-        sh = self.shared
-        with _on(self.stream):
-            if sh is not None:
-                if not self.prezeroed:
-                    self.ctrl.zero_()              # counter and done in one kernel
-                if sh.dirty and sh.reset_redo:
-                    self.redo.fill_(-1)
-                    sh.dirty = False
-            else:
-                self.counter.zero_()
-                self.done.zero_()
-                self.redo.fill_(-1)
-        self.flag.set(0)
+    def start(self, clear_flag=True):
+        if not self.prezeroed:
+            with _on(self.stream):
+                self.ctrl.zero_()
+        self.expect = 0
+        if self.track_start:                   # a rejoin may start from here on
+            self.ev_start = torch.cuda.Event()
+            self.ev_start.record(self.stream)
+        if clear_flag:
+            self.flag.set(0)
         self.launches = 0
         self._launch()
 
+    def rejoin(self, programs, stream):
+        """More programs for this launch, e.g. on SMs freed after a partial stop.  They
+        take tiles from the same pool; if the launch is already complete they exit at
+        once.  The caller orders `stream` after the launch's start.  They are not part
+        of the stream-ordered launch: they may leave at any partial stop, while that
+        launch keeps at least one program until every tile is done."""
+        self._launch(programs, stream, aux=1)
+
     def request_stop(self):
-        if self.shared is not None:
-            self.shared.dirty = True
         self.flag.set(1)
 
     def wait(self):

@@ -10,6 +10,12 @@ A stopped op is launched again with the same marks, so only the programs that di
 run do their rows: an op longer than the window between two slots still progresses.
 Every kernel writes out of place, so inputs are never overwritten. The arithmetic follows
 the PyTorch / Hugging Face bf16 code: each rounding to bf16 happens where PyTorch rounds.
+
+Only a global stop (flag 1) stops them. A partial stop (flag 2, the SMs of a mask) does
+not: a short op that skipped the rows of its programs on masked SMs would leave its
+output incomplete while the next op, running on the other SMs, reads it. Their
+programs last microseconds, and the slot's stream has the higher priority when the
+block scheduler fills a freed SM.
 """
 import triton
 import triton.language as tl
@@ -18,7 +24,7 @@ import triton.language as tl
 @triton.jit
 def _go(flag_ptr):
     f = tl.load(flag_ptr + tl.zeros([128], dtype=tl.int32), volatile=True)
-    return tl.max(f, 0) == 0
+    return tl.max(f, 0) != 1
 
 
 @triton.jit

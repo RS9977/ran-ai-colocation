@@ -17,9 +17,17 @@ and generates a kernel in which
     over chunks and an inner, pipelinable for loop; after every chunk the stop flag is
     polled (reduced over the program so all warps agree);
   * on a stop, the loop-carried *state* (accumulators, running max/sum, ...) is saved
-    to a per-program scratch area with the tile and chunk index, and the next launch
-    resumes it; loop-carried *induction variables* (pointers bumped by a loop-invariant
-    amount) are not saved but recomputed in closed form for the resume chunk.
+    to a scratch slot and the tile is handed over through the launch's pool of saved
+    tiles; any program of the launch (or of a later launch of the same work) resumes
+    it; loop-carried *induction variables* (pointers bumped by a loop-invariant amount)
+    are not saved but recomputed in closed form for the resume chunk.
+
+Stopping can be global or partial (per SM).  The stop flag holds 0 (run), 1 (every
+program stops) or 2 (only programs on SMs set in a per-SM mask stop).  With a partial
+stop the other programs keep going: they take saved tiles before fresh ones and, once
+the tile counter is exhausted, wait for the launch's last tiles, so a launch always
+completes on the SMs it still has.  More programs can join a running launch at any
+time (a "rejoin" launch on another stream): they take tiles from the same pool.
 
 Loop-carried variables are classified automatically:
   induction : every assignment in the loop is `x += <loop-invariant expr>`
@@ -31,16 +39,127 @@ import ast
 import copy
 import textwrap
 
+# Control block of one launch (int32): [tile counter, tiles done, saved tiles pending,
+# live programs, programs arrived, 3 unused, pending tile + 1 per slot (0 = empty) x
+# NSLOT, chunk index per slot x NSLOT].
+# The live and arrival counts keep a partial stop from emptying the launch that is
+# ordered on the stream: a program of that launch stopped by the SM mask leaves only
+# if another program of it is alive or still to arrive (the launch, and its
+# relaunches after global stops, expect _yp_expect arrivals in all).  So the last one
+# stays, and the launch cannot end (and let the next op start) while tiles remain.
+# Programs of rejoin launches (_yp_aux = 1) are not counted and may always leave: they
+# are extra hands, the stream does not wait for them.
+# Slots (int32, shared by all launches): busy flag per scratch slot x NSLOT, a counter
+# used to pick the first slot to try, and a count of programs that stayed (diagnostic).
+NSLOT = 512
+HDR = 8
+CTRL_WORDS = HDR + 2 * NSLOT
+
 POLL_HELPER = '''
 @triton.jit
-def _yp_poll(flag_ptr):
-    # every thread reads; tl.max reduces through shared memory -> one uniform value
-    f = tl.load(flag_ptr + tl.zeros([256], dtype=tl.int32), volatile=True)
-    return tl.max(f, 0)
+def _yp_rd(ptr):
+    # uniform volatile read: every thread loads, tl.max reduces through shared memory
+    # -> one value for the whole program (no warp sees a different value)
+    return tl.max(tl.load(ptr + tl.zeros([128], dtype=tl.int32), volatile=True), 0)
+
+
+@triton.jit
+def _yp_smid():
+    z = tl.zeros([128], dtype=tl.int32)
+    return tl.inline_asm_elementwise("mov.u32 $0, %smid;", "=r,r", [z], dtype=tl.int32,
+                                     is_pure=True, pack=1)
+
+
+@triton.jit
+def _yp_clock():
+    z = tl.zeros([128], dtype=tl.int32)
+    t = tl.inline_asm_elementwise("mov.u64 $0, %globaltimer;", "=l,r", [z],
+                                  dtype=tl.int64, is_pure=False, pack=1)
+    return tl.min(t, 0)
+
+
+@triton.jit
+def _yp_poll(flag_ptr, mask_ptr):
+    # flag 0: run; 1: every program stops; 2: programs on SMs set in the mask stop.
+    # Returns 0 (run), 1 (global stop) or 2 (this SM is in the mask)
+    f = tl.max(tl.load(flag_ptr + tl.zeros([256], dtype=tl.int32), volatile=True), 0)
+    if f == 2:
+        f = 2 * tl.max(tl.load(mask_ptr + _yp_smid(), volatile=True), 0)
+    return f
+
+
+@triton.jit
+def _yp_leave(ctrl, slots, aux, expect, NSLOT: tl.constexpr):
+    """A program stopped by the mask asks to leave: 1 if it may (a rejoin program, or
+    another program of the stream-ordered launch is alive or still to arrive), else 0
+    and it stays (and ignores the mask from then on)."""
+    ok = aux * 0 + 1
+    if aux == 0:
+        left = tl.atomic_add(ctrl + 3, -1)
+        if left == 1:
+            if _yp_rd(ctrl + 4) >= expect:
+                tl.atomic_add(ctrl + 3, 1)
+                tl.atomic_add(slots + NSLOT + 1, 1)
+                ok = ok * 0
+    return ok
+
+
+@triton.jit
+def _yp_next(ctrl, slots, flag_ptr, mask_ptr, n_tiles, stay, aux, expect, NSLOT: tl.constexpr,
+             SAVE: tl.constexpr):
+    """The next tile for this program: a saved partial tile first (SAVE), then a fresh
+    one.  Once the counter is exhausted, wait until every tile of the launch is done:
+    a program stopped by the SM mask may still hand its tile over, and a program of a
+    rejoin launch may still be finishing one; the next op must not start before.  Returns
+    (tile, chunk to resume at, scratch slot, resume, stay, gone); tile == n_tiles means
+    exit, gone == 1 that the live count was already decremented."""
+    tile = n_tiles + tl.program_id(0) * 0
+    k0 = tile * 0
+    slot = tile * 0
+    resume = tile * 0
+    gone = k0
+    look = k0 + 1
+    while look != 0:
+        p = _yp_poll(flag_ptr, mask_ptr)
+        if p == 1:
+            look = look * 0
+        elif (p == 2) & (stay == 0):
+            if _yp_leave(ctrl, slots, aux, expect, NSLOT) != 0:
+                gone = look
+                look = look * 0
+            else:
+                stay = look
+        else:
+            npend = look * 0
+            if SAVE:
+                npend = _yp_rd(ctrl + 2)
+            if npend > 0:
+                v = tl.load(ctrl + 8 + tl.arange(0, NSLOT), volatile=True)
+                vm = tl.max(v, 0)
+                i = tl.argmax(v, 0)
+                if vm > 0:
+                    if tl.atomic_cas(ctrl + 8 + i, vm, 0) == vm:
+                        tile = vm - 1
+                        k0 = _yp_rd(ctrl + 8 + NSLOT + i)
+                        slot = i
+                        resume = look
+                        tl.atomic_add(ctrl + 2, -1)
+                        look = look * 0
+            else:
+                if _yp_rd(ctrl) < n_tiles:
+                    t = tl.atomic_add(ctrl, 1)
+                    if t < n_tiles:
+                        tile = t
+                        look = look * 0
+                else:
+                    if _yp_rd(ctrl + 1) >= n_tiles:
+                        look = look * 0
+    return tile, k0, slot, resume, stay, gone
 '''
 
-NEW_PARAMS = ["_yp_counter", "_yp_done", "_yp_redo", "_yp_redo_k", "_yp_scratch", "_yp_flag",
-              "_yp_n_tiles", "_yp_g0", "_yp_g1", "_yp_scratch_stride"]
+NEW_PARAMS = ["_yp_ctrl", "_yp_slots", "_yp_scratch", "_yp_flag", "_yp_mask", "_yp_trace",
+              "_yp_n_tiles", "_yp_g0", "_yp_g1", "_yp_scratch_stride", "_yp_aux", "_yp_expect"]
+CONSTEXPR_PARAMS = ["_YP_POLL", "_YP_NSLOT", "_YP_TRACE"]
 
 
 class UnsupportedKernel(Exception):
@@ -225,26 +344,26 @@ def transform_source(module_src, fn_name, *, restore="if", inner="dynamic", save
     def size(shape):
         return " * ".join(f"({_src(e)})" for e in shape)
 
-    base = "_yp_scratch + _yp_prog * _yp_scratch_stride"
+    base = "_yp_scratch + _yp_slot * _yp_scratch_stride"
+    sbase = "_yp_scratch + _yp_s * _yp_scratch_stride"
     slots, off = {}, []
     for n, (shape, dtype) in state.items():
         slots[n] = (" + ".join(off) or "0", shape, dtype)
         off.append(size(shape))
 
-    emit("_yp_prog = tl.program_id(0)")
-    emit("_yp_zero = _yp_prog * 0")
-    emit("_yp_stop = _yp_poll(_yp_flag)")
-    emit("_yp_tile = _yp_zero + _yp_n_tiles")
-    emit("_yp_k0 = _yp_zero")
-    emit("_yp_resume = _yp_zero")
-    emit("if _yp_stop == 0:")
-    emit("    _yp_r = tl.load(_yp_redo + _yp_prog)")
-    emit("    if _yp_r >= 0:")
-    emit("        _yp_tile = _yp_r")
-    emit("        _yp_k0 = tl.load(_yp_redo_k + _yp_prog)")
-    emit("        _yp_resume = _yp_zero + 1")
-    emit("    else:")
-    emit("        _yp_tile = tl.atomic_add(_yp_counter, 1)")
+    nxt = (f"_yp_tile, _yp_k0, _yp_slot, _yp_resume, _yp_stay, _yp_gone = _yp_next("
+           f"_yp_ctrl, _yp_slots, _yp_flag, _yp_mask, _yp_n_tiles, _yp_stay, _yp_aux, "
+           f"_yp_expect, _YP_NSLOT, {int(save)})")
+    emit("_yp_zero = tl.program_id(0) * 0")
+    emit("_yp_ntd = _yp_zero")
+    emit("_yp_saved = _yp_zero")
+    emit("_yp_stay = _yp_zero")
+    emit("if _yp_aux == 0:                               # live, then arrived")
+    emit("    tl.atomic_add(_yp_ctrl + 3, 1)")
+    emit("    tl.atomic_add(_yp_ctrl + 4, 1)")
+    emit("if _YP_TRACE:")
+    emit("    _yp_t0 = _yp_clock()")
+    emit(nxt)
     emit("while _yp_tile < _yp_n_tiles:")
     ind = "    "
     emit(ind + "_yp_pid0 = _yp_tile % _yp_g0")
@@ -258,15 +377,23 @@ def transform_source(module_src, fn_name, *, restore="if", inner="dynamic", save
     emit(ind + f"_yp_niter = tl.cdiv(({_src(stop)}) - ({_src(start)}), {_src(step)})")
     emit(ind + f"_yp_nch = tl.cdiv(_yp_niter, {P})")
     incs_src = {n: " + ".join(f"({_src(v)})" for v in incs) for n, incs in induction.items()}
+    # restored state is read past L1 (another SM wrote it); the slot is released once
+    # every thread has read it
     if save and restore == "if":
         emit(ind + "if _yp_resume != 0:")
         for n, (o, shape, dtype) in slots.items():
-            emit(ind + f"    {n} = tl.load({base} + {o} + {offs(shape)}).to({_src(dtype)})")
+            emit(ind + f"    {n} = tl.load({base} + {o} + {offs(shape)}, "
+                 f"cache_modifier=\".cg\").to({_src(dtype)})")
+        emit(ind + "    tl.debug_barrier()")
+        emit(ind + "    tl.atomic_xchg(_yp_slots + _yp_slot, 0)")
     elif save:
         emit(ind + "_yp_rs = _yp_resume != 0")
         for n, (o, shape, dtype) in slots.items():
             emit(ind + f"{n} = tl.where(_yp_rs, tl.load({base} + {o} + {offs(shape)}, "
-                 f"mask=_yp_rs, other=0.0).to({_src(dtype)}), {n})")
+                 f"mask=_yp_rs, other=0.0, cache_modifier=\".cg\").to({_src(dtype)}), {n})")
+        emit(ind + "if _yp_resume != 0:")
+        emit(ind + "    tl.debug_barrier()")
+        emit(ind + "    tl.atomic_xchg(_yp_slots + _yp_slot, 0)")
     emit(ind + "_yp_ch = _yp_k0")
     emit(ind + "_yp_go = _yp_zero + 1")
     it_expr = f"({_src(start)}) + (_yp_ch * {P} + _yp_kk) * ({_src(step)})"
@@ -299,37 +426,68 @@ def transform_source(module_src, fn_name, *, restore="if", inner="dynamic", save
             emit_body(3)
         emit(ind + "    _yp_ch += 1")
         emit(ind + "    if _yp_ch < _yp_nch:")
-        emit(ind + "        if _yp_poll(_yp_flag) != 0:")
+        emit(ind + "        _yp_p = _yp_poll(_yp_flag, _yp_mask)")
+        emit(ind + "        if _yp_p == 1:")
         emit(ind + "            _yp_go = _yp_zero")
+        emit(ind + "        elif (_yp_p == 2) & (_yp_stay == 0):")
+        emit(ind + "            if _yp_leave(_yp_ctrl, _yp_slots, _yp_aux, _yp_expect,")
+        emit(ind + "                         _YP_NSLOT) != 0:")
+        emit(ind + "                _yp_gone = _yp_zero + 1")
+        emit(ind + "                _yp_go = _yp_zero")
+        emit(ind + "            else:")
+        emit(ind + "                _yp_stay = _yp_zero + 1")
     emit(ind + "if _yp_go != 0:")
     for s in epilogue:
         emit(textwrap.indent(_src(s), ind * 2))
-    emit(ind + "    if _yp_resume != 0:")
-    emit(ind + "        tl.store(_yp_redo + _yp_prog, -1)")
-    emit(ind + "    tl.atomic_add(_yp_done, 1)")
-    emit(ind + "    _yp_resume = _yp_zero")
-    emit(ind + "    _yp_k0 = _yp_zero")
-    emit(ind + "    _yp_stop = _yp_poll(_yp_flag)")
-    emit(ind + "    if _yp_stop == 0:")
-    emit(ind + "        _yp_tile = tl.atomic_add(_yp_counter, 1)")
-    emit(ind + "    else:")
-    emit(ind + "        _yp_tile = _yp_zero + _yp_n_tiles")
+    # a tile may be finished by a program of another kernel (a rejoin): every thread's
+    # stores must be visible before the count that lets the next op start
+    emit(ind + "    tl.debug_barrier()")
+    emit(ind + "    tl.atomic_add(_yp_ctrl + 1, 1)")
+    emit(ind + "    _yp_ntd += 1")
+    emit(ind + "    " + nxt)
     if save:
+        # stopped mid-tile: reserve a free scratch slot, save the state there, then
+        # publish (tile, chunk) in the launch's pool; the barrier orders every
+        # thread's state stores before the publishing atomic
         emit(ind + "else:")
+        emit(ind + "    _yp_s = tl.atomic_add(_yp_slots + _YP_NSLOT, 1) % _YP_NSLOT")
+        emit(ind + "    _yp_c = tl.atomic_cas(_yp_slots + _yp_s, 0, 1)")
+        emit(ind + "    while _yp_c != 0:")
+        emit(ind + "        _yp_s = (_yp_s + 1) % _YP_NSLOT")
+        emit(ind + "        _yp_c = tl.atomic_cas(_yp_slots + _yp_s, 0, 1)")
         for n, (o, shape, dtype) in slots.items():
-            emit(ind + f"    tl.store({base} + {o} + {offs(shape)}, {n}.to(tl.float32))")
-        emit(ind + "    tl.store(_yp_redo + _yp_prog, _yp_tile)")
-        emit(ind + "    tl.store(_yp_redo_k + _yp_prog, _yp_ch)")
+            emit(ind + f"    tl.store({sbase} + {o} + {offs(shape)}, {n}.to(tl.float32))")
+        emit(ind + "    tl.store(_yp_ctrl + 8 + _YP_NSLOT + _yp_s, _yp_ch)")
+        emit(ind + "    tl.debug_barrier()")
+        emit(ind + "    tl.atomic_xchg(_yp_ctrl + 8 + _yp_s, _yp_tile + 1)")
+        emit(ind + "    tl.atomic_add(_yp_ctrl + 2, 1)")
+        emit(ind + "    _yp_saved = _yp_zero + 1")
         emit(ind + "    _yp_tile = _yp_zero + _yp_n_tiles")
+    emit("if (_yp_gone == 0) & (_yp_aux == 0):")
+    emit("    tl.atomic_add(_yp_ctrl + 3, -1)")
+    # optional trace, one row per program: SM id, start and end (%globaltimer, ns),
+    # 4 * tiles finished + 2 * (stayed despite the mask) + (saved a partial tile)
+    emit("if _YP_TRACE:")
+    emit("    _yp_t1 = _yp_clock()")
+    emit("    _yp_ti = tl.atomic_add(_yp_trace, 1)")
+    emit("    _yp_tr = _yp_trace + 8 + _yp_ti * 4")
+    emit("    tl.store(_yp_tr, tl.max(_yp_smid(), 0).to(tl.int64))")
+    emit("    tl.store(_yp_tr + 1, _yp_t0)")
+    emit("    tl.store(_yp_tr + 2, _yp_t1)")
+    emit("    tl.store(_yp_tr + 3, (_yp_ntd * 4 + _yp_stay * 2 + _yp_saved).to(tl.int64))")
 
-    params = [_src(a) for a in fdef.args.args] + NEW_PARAMS + [f"{P}: tl.constexpr"]
+    params = ([_src(a) for a in fdef.args.args] + NEW_PARAMS
+              + [f"{c}: tl.constexpr" for c in CONSTEXPR_PARAMS])
     if fdef.args.defaults or fdef.args.kwonlyargs or fdef.args.vararg or fdef.args.kwarg:
         raise UnsupportedKernel("defaults, *args and keyword-only parameters are not supported")
     new_name = f"{fn_name}_yieldable"
     variant_tag = f"{restore}_{inner}_{'save' if save else 'nosave'}"
     header = (f"# Generated by yieldpass.transform from {fn_name!r}. Do not edit.\n"
               "import triton\nimport triton.language as tl\n" + POLL_HELPER + "\n\n"
-              f"@triton.jit\ndef {new_name}({', '.join(params)}):\n")
+              # _yp_aux is 0 or 1: unspecialized, so a rejoin launch uses the same
+              # compiled kernel (no compile or module load in the middle of a run)
+              f"@triton.jit(do_not_specialize=[\"_yp_aux\", \"_yp_expect\"])\ndef {new_name}"
+              f"({', '.join(params)}):\n")
     src = header + textwrap.indent("\n".join(lines), "    ") + "\n"
     ast.parse(src)                                        # must be valid Python
     info = dict(kernel=new_name, induction=sorted(induction), state=list(state),

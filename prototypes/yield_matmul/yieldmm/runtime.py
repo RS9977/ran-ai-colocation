@@ -57,6 +57,7 @@ class DeviceFlag:
     def __init__(self, device, compute_stream):
         self.t = torch.zeros(1, dtype=torch.int32, device=device)
         self._one = torch.ones(1, dtype=torch.int32, pin_memory=True)
+        self._vals = torch.tensor([0, 1, 2], dtype=torch.int32).pin_memory()
         self.side = torch.cuda.Stream(device=device, priority=-1)
         self.compute = compute_stream
         self.raised = False
@@ -76,6 +77,13 @@ class DeviceFlag:
             self.side.synchronize()          # no stale "raise" may land after the clear
             with torch.cuda.stream(self.compute):
                 self.t.zero_()
+
+    def post(self, v):
+        """Write v (0, 1 or 2) through the side stream, not ordered after the compute
+        stream: used for partial stops, where the compute stream keeps running."""
+        self.raised = v != 0
+        with torch.cuda.stream(self.side):
+            self.t.copy_(self._vals[v:v + 1], non_blocking=True)
 
     def sync(self):
         self.side.synchronize()

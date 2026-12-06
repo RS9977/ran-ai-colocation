@@ -1,0 +1,19 @@
+#!/bin/bash -l
+# Partial yield, stage 2 (the slot next to the generated matmul or the LLM, partial vs whole-GPU stops) of the yieldable-matmul prototype on one GPU of an SGE batch cluster.
+# Submit from this directory:  qsub -P <project> -l gpu_type=L40S scripts/partial_coloc.qsub --part matmul|llm [--fracs 0.2,0.3] [--quick]
+#$ -N yield_partial_coloc
+#$ -l gpus=1
+#$ -l h_rt=03:00:00
+#$ -pe omp 4
+#$ -j y
+#$ -o logs/$JOB_NAME.$JOB_ID.log
+#$ -cwd
+
+set -euo pipefail
+export HF_HUB_OFFLINE=1
+module load python3/3.12.4
+source .venv/bin/activate
+export TRITON_CACHE_DIR="$PWD/.triton_cache"
+echo "host $(hostname)  job ${JOB_ID:-local}  gpu ${CUDA_VISIBLE_DEVICES:-?}"
+nvidia-smi --query-gpu=name,driver_version,clocks.max.sm,temperature.gpu --format=csv
+python bench/run_partial_coloc.py "$@"

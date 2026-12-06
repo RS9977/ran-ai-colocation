@@ -20,6 +20,7 @@ import torch
 import triton
 
 from yieldpass import SharedState
+from yieldpass.transform import CTRL_WORDS
 
 from .guarded import act_kernel, resnorm_kernel, rope_kernel
 from .qwen import ATT_CFG, LIN_CFG, LIN_CFG_SMALL_M, SMALL_M
@@ -28,11 +29,12 @@ SHORT_ROWS = 4
 
 
 class Unit:
-    __slots__ = ("key", "kind", "issue_fn", "launch", "done", "target", "relaunch")
+    __slots__ = ("key", "kind", "issue_fn", "launch", "done", "target", "relaunch",
+                 "ev_start")
 
     def __init__(self, key, kind):
         self.key, self.kind = key, kind
-        self.launch = self.done = self.target = self.relaunch = None
+        self.launch = self.done = self.target = self.relaunch = self.ev_start = None
 
 
 class PreemptStream:
@@ -40,10 +42,45 @@ class PreemptStream:
         self.m, self.k, self.stream, self.poll = model, kernels, stream, poll_every
         dev = torch.device("cuda")
         self.shared = SharedState(dev, stream)
-        self.shared.reset_redo = False
         self.flag = self.shared.flag
         self.parts = lm_head_parts
         self._rope = {}
+        self.partial = None                    # (rejoin programs, rejoin stream)
+
+    # ---- partial stops (flag 2): only the programs on the SMs of the mask stop
+    def enable_partial(self, smids):
+        """Partial stops free the SMs in `smids`; after the slot, programs for as many
+        SMs rejoin the long op that is running."""
+        self.shared.set_mask(smids)
+        self.partial = (len(smids), torch.cuda.Stream(priority=0))
+
+    def post_mask(self, smids):
+        """Change the mask without synchronizing (ordered on the flag's stream)."""
+        self.shared.post_mask(smids)
+        self.partial = (len(smids), self.partial[1])
+
+    def raise_partial(self):
+        self.flag.post(2)
+
+    def end_partial(self, queue):
+        """Lower the flag and send programs back to the freed SMs: they join the first
+        unfinished unit if it is a long op (later ops launch on every SM anyway)."""
+        self.flag.post(0)
+        ev = torch.cuda.Event()
+        ev.record(self.flag.side)
+        for u, e in queue:
+            if not e.query():
+                if u.kind == "long" and u.ev_start is not None:
+                    n, rs = self.partial
+                    rs.wait_event(ev)
+                    rs.wait_event(u.ev_start)
+                    u.launch.rejoin(n, rs)
+                    # the rejoin may run after the unit is finished and dropped: its
+                    # control block must not be reused before then
+                    u.launch.ctrl.record_stream(rs)
+                    return True
+                return False
+        return False
 
     def zeros(self, n):
         return torch.zeros(n, dtype=torch.int32, device="cuda")
@@ -69,10 +106,13 @@ class PreemptStream:
         u = Unit(key, "long")
 
         def fn(u):
-            ctrl = self.zeros(2)
+            ctrl = self.zeros(CTRL_WORDS)
             u.launch = make(ctrl)
             u.done, u.target = ctrl[1:2], u.launch.n_tiles
-            u.launch.start()
+            if self.partial is not None:       # a rejoin waits for this point
+                u.ev_start = torch.cuda.Event()
+                u.ev_start.record(self.stream)
+            u.launch.start(clear_flag=False)   # the flag belongs to the scheduler
         u.issue_fn = fn
         return u
 
@@ -258,6 +298,48 @@ class PreemptStream:
             else:
                 self.push(again, u, reissue=True)
         return done, again
+
+
+def run_pass_with_partial_stops(ps, ids, rng, fracs=(0.1, 0.4), gap_us=(20, 400),
+                                hold_us=(20, 200), smids=None, depth=8):
+    """One prefill pass with partial stops at random moments: each frees a random set
+    of 10-40 % of the SMs for a random time, then programs rejoin. Returns (logits,
+    number of partial stops, number of rejoin launches)."""
+    import time
+    ns = time.perf_counter_ns
+    smids = list(smids)
+    st = {}
+    queue = collections.deque()
+    stops = rejoins = 0
+    state = {"t": ns() + int(rng.uniform(*gap_us) * 1e3), "up": False}
+
+    def step():
+        nonlocal stops, rejoins
+        if ns() < state["t"]:
+            return
+        if not state["up"]:
+            k = max(1, int(round(rng.uniform(*fracs) * len(smids))))
+            ps.post_mask(rng.choice(smids, size=k, replace=False).tolist())
+            ps.raise_partial()
+            stops += 1
+            state.update(up=True, t=ns() + int(rng.uniform(*hold_us) * 1e3))
+        else:
+            rejoins += ps.end_partial(queue)
+            state.update(up=False, t=ns() + int(rng.uniform(*gap_us) * 1e3))
+
+    with torch.cuda.stream(ps.stream):
+        for u in ps.pass_units(ids, st):
+            while len(queue) >= depth:
+                ps.prune(queue)
+                step()
+            ps.push(queue, u)
+        while queue:
+            ps.prune(queue)
+            step()
+        if state["up"]:
+            ps.end_partial(queue)
+    torch.cuda.synchronize()
+    return st["logits"], stops, rejoins
 
 
 def run_pass_with_stops(ps, ids, rng=None, stop_us=(20, 400), depth=8):
