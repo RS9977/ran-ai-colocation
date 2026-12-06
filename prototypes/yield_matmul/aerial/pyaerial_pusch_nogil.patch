@@ -1,0 +1,257 @@
+diff --git a/pyaerial/CMakeLists.txt b/pyaerial/CMakeLists.txt
+index 1231ed0..285adf0 100644
+--- a/pyaerial/CMakeLists.txt
++++ b/pyaerial/CMakeLists.txt
+@@ -102,7 +102,7 @@ endif()
+ find_package(gsl-lite REQUIRED)
+ find_package(pybind11 REQUIRED)
+ pybind11_add_module(_pycuphy ${SOURCES})
+-target_link_libraries(_pycuphy PUBLIC cuphy_channels cuphy gsl-lite::gsl-lite CUDA::cudart)
++target_link_libraries(_pycuphy PUBLIC cuphy_channels cuphy gsl-lite::gsl-lite CUDA::cudart CUDA::cuda_driver)
+ target_include_directories(_pycuphy PRIVATE ../cuPHY/examples/common)
+ 
+ set(PYAERIAL_PYCUPHY_PKG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/aerial/pycuphy")
+diff --git a/pyaerial/pybind11/pycuphy_pusch.cpp b/pyaerial/pybind11/pycuphy_pusch.cpp
+index cabd641..7008382 100644
+--- a/pyaerial/pybind11/pycuphy_pusch.cpp
++++ b/pyaerial/pybind11/pycuphy_pusch.cpp
+@@ -25,6 +25,7 @@
+ #include "cuphy_api.h"
+ #include "hdf5hpp.hpp"
+ #include "pycuphy_params.hpp"
++#include <chrono>
+ #include "pycuphy_pusch.hpp"
+ 
+ namespace py = pybind11;
+@@ -46,6 +47,14 @@ PuschPipeline::PuschPipeline(const py::object& statPrms, uint64_t cuStream) {
+ 
+ 
+ PuschPipeline::~PuschPipeline() {
++    if (m_setupThread.joinable()) {
++        {
++            std::lock_guard<std::mutex> lk(m_setupMutex);
++            m_setupStop = true;
++        }
++        m_setupCv.notify_all();
++        m_setupThread.join();
++    }
+     destroyPuschRx();
+ }
+ 
+@@ -63,8 +72,12 @@ void PuschPipeline::setupPuschRx(const py::object& dynPrms) {
+     m_puschParams.setDynPrms(dynPrms);
+     cudaStream_t cuStream = m_puschParams.m_puschDynPrms.phase1Stream;
+ 
+-    cuphySetupPuschRx(m_puschHandle, &m_puschParams.m_puschDynPrms, nullptr);
+-    CUDA_CHECK(cudaStreamSynchronize(cuStream));
++    {
++        // C++ only from here: let other Python threads run meanwhile.
++        py::gil_scoped_release nogil;
++        cuphySetupPuschRx(m_puschHandle, &m_puschParams.m_puschDynPrms, nullptr);
++        CUDA_CHECK(cudaStreamSynchronize(cuStream));
++    }
+ 
+     if (m_puschParams.m_puschDynPrms.setupPhase == PUSCH_SETUP_PHASE_1) {
+ 
+@@ -89,13 +102,121 @@ void PuschPipeline::setupPuschRx(const py::object& dynPrms) {
+ 
+ void PuschPipeline::runPuschRx() {
+ 
+-    cuphyStatus_t status = cuphyRunPuschRx(m_puschHandle, PUSCH_RUN_ALL_PHASES);
++    cuphyStatus_t status;
++    {
++        py::gil_scoped_release nogil;
++        status = cuphyRunPuschRx(m_puschHandle, PUSCH_RUN_ALL_PHASES);
++    }
+     if(status != CUPHY_STATUS_SUCCESS) {
+         throw cuphy::cuphy_fn_exception(status, "cuphyRunPuschRx()");
+     }
+ }
+ 
+ 
++void PuschPipeline::resetupPuschRx() {
++    py::gil_scoped_release nogil;
++    cudaStream_t cuStream = m_puschParams.m_puschDynPrms.phase1Stream;
++    m_puschParams.m_puschDynPrms.setupPhase = PUSCH_SETUP_PHASE_1;
++    cuphySetupPuschRx(m_puschHandle, &m_puschParams.m_puschDynPrms, nullptr);
++    CUDA_CHECK(cudaStreamSynchronize(cuStream));
++    m_puschParams.m_puschDynPrms.setupPhase = PUSCH_SETUP_PHASE_2;
++    cuphySetupPuschRx(m_puschHandle, &m_puschParams.m_puschDynPrms, nullptr);
++    CUDA_CHECK(cudaStreamSynchronize(cuStream));
++}
++
++
++void PuschPipeline::setupWorker() {
++    std::unique_lock<std::mutex> lk(m_setupMutex);
++    while (true) {
++        m_setupCv.wait(lk, [this] { return m_setupGo || m_setupStop; });
++        if (m_setupStop) {
++            return;
++        }
++        m_setupGo = false;
++        void* buf = m_harqBuf;
++        size_t n = m_harqBytes;
++        CUfunction gateFn = m_gateFn, relFn = m_relFn;
++        std::vector<uint64_t> gArgs = m_gateArgs, rArgs = m_relArgs;
++        m_gateFn = m_relFn = nullptr;
++        lk.unlock();
++        auto t0 = std::chrono::steady_clock::now();
++        cudaStream_t cuStream = m_puschParams.m_puschDynPrms.phase1Stream;
++        CUDA_CHECK(cudaMemsetAsync(buf, 0, n, cuStream));
++        m_puschParams.m_puschDynPrms.setupPhase = PUSCH_SETUP_PHASE_1;
++        cuphySetupPuschRx(m_puschHandle, &m_puschParams.m_puschDynPrms, nullptr);
++        CUDA_CHECK(cudaStreamSynchronize(cuStream));
++        m_puschParams.m_puschDynPrms.setupPhase = PUSCH_SETUP_PHASE_2;
++        cuphySetupPuschRx(m_puschHandle, &m_puschParams.m_puschDynPrms, nullptr);
++        CUDA_CHECK(cudaStreamSynchronize(cuStream));
++        if (gateFn != nullptr) {
++            std::vector<void*> gp(gArgs.size()), rp(rArgs.size());
++            for (size_t i = 0; i < gArgs.size(); i++) gp[i] = &gArgs[i];
++            for (size_t i = 0; i < rArgs.size(); i++) rp[i] = &rArgs[i];
++            CUstream cs = reinterpret_cast<CUstream>(cuStream);
++            bool ok = cuLaunchKernel(gateFn, 1, 1, 1, 1, 1, 1, 0, cs, gp.data(), nullptr) == CUDA_SUCCESS;
++            ok = ok && cuphyRunPuschRx(m_puschHandle, PUSCH_RUN_ALL_PHASES) == CUPHY_STATUS_SUCCESS;
++            ok = ok && cuLaunchKernel(relFn, 1, 1, 1, 1, 1, 1, 0, cs, rp.data(), nullptr) == CUDA_SUCCESS;
++            if (!ok) {
++                m_gatedErrors++;
++            }
++        }
++        double us = std::chrono::duration<double, std::micro>(
++            std::chrono::steady_clock::now() - t0).count();
++        lk.lock();
++        m_setupUs = us;
++        m_setupDone = true;
++        m_setupCv.notify_all();
++    }
++}
++
++
++void PuschPipeline::resetupPuschRxAsync(uint64_t harqBuf, uint64_t harqBytes) {
++    py::gil_scoped_release nogil;
++    {
++        std::lock_guard<std::mutex> lk(m_setupMutex);
++        if (!m_setupThread.joinable()) {
++            m_setupThread = std::thread(&PuschPipeline::setupWorker, this);
++        }
++        m_harqBuf = reinterpret_cast<void*>(harqBuf);
++        m_harqBytes = harqBytes;
++        m_setupDone = false;
++        m_setupGo = true;
++    }
++    m_setupCv.notify_all();
++}
++
++
++double PuschPipeline::waitSetup() {
++    py::gil_scoped_release nogil;
++    std::unique_lock<std::mutex> lk(m_setupMutex);
++    m_setupCv.wait(lk, [this] { return m_setupDone; });
++    return m_setupUs;
++}
++
++
++void PuschPipeline::queueGatedSlot(uint64_t harqBuf, uint64_t harqBytes,
++                                   uint64_t gateFn, std::vector<uint64_t> gateArgs,
++                                   uint64_t relFn, std::vector<uint64_t> relArgs) {
++    py::gil_scoped_release nogil;
++    {
++        std::unique_lock<std::mutex> lk(m_setupMutex);
++        m_setupCv.wait(lk, [this] { return m_setupDone; });   // the last request is done
++        if (!m_setupThread.joinable()) {
++            m_setupThread = std::thread(&PuschPipeline::setupWorker, this);
++        }
++        m_harqBuf = reinterpret_cast<void*>(harqBuf);
++        m_harqBytes = harqBytes;
++        m_gateFn = reinterpret_cast<CUfunction>(gateFn);
++        m_relFn = reinterpret_cast<CUfunction>(relFn);
++        m_gateArgs = std::move(gateArgs);
++        m_relArgs = std::move(relArgs);
++        m_setupDone = false;
++        m_setupGo = true;
++    }
++    m_setupCv.notify_all();
++}
++
++
+ void PuschPipeline::writeDbgBufSynch() {
+ 
+     cudaStream_t cuStream = m_puschParams.m_puschDynPrms.phase1Stream;
+diff --git a/pyaerial/pybind11/pycuphy_pusch.hpp b/pyaerial/pybind11/pycuphy_pusch.hpp
+index 34afd1a..9470102 100644
+--- a/pyaerial/pybind11/pycuphy_pusch.hpp
++++ b/pyaerial/pybind11/pycuphy_pusch.hpp
+@@ -18,7 +18,13 @@
+ #ifndef PYCUPHY_PUSCH_HPP
+ #define PYCUPHY_PUSCH_HPP
+ 
++#include <condition_variable>
+ #include <memory>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++#include <cuda.h>
+ 
+ #include <pybind11/pybind11.h>
+ #include <pybind11/stl.h>
+@@ -41,6 +47,21 @@ public:
+ 
+     void setupPuschRx(const py::object& dynPrms);
+     void runPuschRx();
++    // Setup phases 1 and 2 again on the dynamic parameters already converted by
++    // setupPuschRx (same slot configuration), without the GIL.
++    void resetupPuschRx();
++    // The same on a persistent native thread: resetupPuschRxAsync zeroes the HARQ buffer
++    // (on the PUSCH stream) and starts setup phases 1 and 2, returning at once;
++    // waitSetup blocks (GIL released) until it is done and returns its duration in us.
++    void resetupPuschRxAsync(uint64_t harqBuf, uint64_t harqBytes);
++    double waitSetup();
++    // A gated slot, all on the native thread without the GIL: zero the HARQ buffer,
++    // setup phases 1 and 2, then queue on the PUSCH stream a gate kernel, the run and a
++    // release kernel (CUfunction handles with 64-bit arguments). Returns at once.
++    void queueGatedSlot(uint64_t harqBuf, uint64_t harqBytes,
++                        uint64_t gateFn, std::vector<uint64_t> gateArgs,
++                        uint64_t relFn, std::vector<uint64_t> relArgs);
++    int gatedErrors() const { return m_gatedErrors; }
+     void writeDbgBufSynch();
+ 
+ private:
+@@ -51,6 +72,22 @@ private:
+     PuschParams                          m_puschParams;
+     cuphyPuschRxHndl_t                   m_puschHandle;
+     std::unique_ptr<hdf5hpp::hdf5_file>  m_debugFile;
++
++    void setupWorker();
++    std::thread                          m_setupThread;
++    std::mutex                           m_setupMutex;
++    std::condition_variable              m_setupCv;
++    bool                                 m_setupGo{false};
++    bool                                 m_setupDone{true};
++    bool                                 m_setupStop{false};
++    void*                                m_harqBuf{nullptr};
++    size_t                               m_harqBytes{0};
++    double                               m_setupUs{0.0};
++    CUfunction                           m_gateFn{nullptr};
++    CUfunction                           m_relFn{nullptr};
++    std::vector<uint64_t>                m_gateArgs;
++    std::vector<uint64_t>                m_relArgs;
++    int                                  m_gatedErrors{0};
+ };
+ 
+ } // namespace pycuphy
+diff --git a/pyaerial/pybind11/pycuphy_pybind.cpp b/pyaerial/pybind11/pycuphy_pybind.cpp
+index f419d24..159e80c 100644
+--- a/pyaerial/pybind11/pycuphy_pybind.cpp
++++ b/pyaerial/pybind11/pycuphy_pybind.cpp
+@@ -202,6 +202,11 @@ PYBIND11_MODULE(_pycuphy, m) {
+         .def(py::init<const py::object&, uint64_t>())
+         .def("setup_pusch_rx", &pycuphy::PuschPipeline::setupPuschRx)
+         .def("run_pusch_rx", &pycuphy::PuschPipeline::runPuschRx)
++        .def("resetup_pusch_rx", &pycuphy::PuschPipeline::resetupPuschRx)
++        .def("resetup_pusch_rx_async", &pycuphy::PuschPipeline::resetupPuschRxAsync)
++        .def("wait_setup", &pycuphy::PuschPipeline::waitSetup)
++        .def("queue_gated_slot", &pycuphy::PuschPipeline::queueGatedSlot)
++        .def("gated_errors", &pycuphy::PuschPipeline::gatedErrors)
+         .def("write_dbg_buf_synch", &pycuphy::PuschPipeline::writeDbgBufSynch);
+ 
+     // Individual Tx/Rx components.

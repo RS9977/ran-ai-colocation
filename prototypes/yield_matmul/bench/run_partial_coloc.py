@@ -202,8 +202,9 @@ def run_mm(cond, slot, n_slots, T_us, feed, lead_us, freed, rs):
         wait_event(slot.ev)
         t_done = NS()
         resp.append((t_done - r) / 1e3)
+        slot.after(r, t_done)
         launched += 1
-        k_next = max(k + 1, -(-(t_done - t0) // T))
+        k_next = max(k + 1, -(-(NS() - t0) // T))
         skipped += k_next - k - 1
         k = k_next
         if cond == "whole":
@@ -313,6 +314,8 @@ def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=
     T = int(T_us * 1000)
     resp, work, host_late, rejoins = [], 0.0, [], 0
     launch_late, push_max, head, modes = [], [], [], []
+    post, esc_flag = [], []                # host time after each slot; escalated or not
+    pre_push = []                          # slowest push and credit before each lead
     escalated = 0
     queue = collections.deque()
     stays(reset=True)
@@ -329,12 +332,18 @@ def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=
         while launched < n_slots:
             r = t0 + k * T
             stop_at = r - int(lead_us * 1000)
+            pre_max = cred_max = 0
             while NS() < stop_at:
+                tc = NS()
                 credit()
+                cred_max = max(cred_max, NS() - tc)
                 if len(queue) < depth and NS() < stop_at - GUARD_NS:
+                    tp = NS()
                     ps.push(queue, nxt or pf.next())
+                    pre_max = max(pre_max, NS() - tp)
                     nxt = None
             host_late.append((NS() - stop_at) / 1e3)
+            pre_push.append((pre_max / 1e3, cred_max / 1e3))
             if nxt is None:
                 nxt = pf.next()
             whole = nxt.key in mem_bound or any(
@@ -362,8 +371,9 @@ def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=
             wait_event(slot.ev)
             t_done = NS()
             resp.append((t_done - r) / 1e3)
+            slot.after(r, t_done)
             launched += 1
-            k_next = max(k + 1, -(-(t_done - t0) // T))
+            k_next = max(k + 1, -(-(NS() - t0) // T))
             skipped += k_next - k - 1
             k = k_next
             if whole:
@@ -378,6 +388,8 @@ def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=
                     escalated += 1
                     for u in done:
                         work += p50.get(u.key, 0.0)
+            post.append((NS() - t_done) / 1e3)
+            esc_flag.append(not whole and done is not None)
     pf.held = nxt                         # issued first by the next call, so no op is lost
     t_end = NS()
     torch.cuda.synchronize()
@@ -386,8 +398,12 @@ def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=
     dur = (t_end - t0) / 1e9
     resp = np.asarray(resp)
     miss = resp > T_us
-    late_miss = [dict(resp=float(resp[i]), launch_late=launch_late[i], push_max=push_max[i],
-                      head=head[i], mode=modes[i]) for i in np.nonzero(miss)[0][:40]]
+    late_miss = [dict(slot=int(i), resp=float(resp[i]), launch_late=launch_late[i],
+                      host_late=host_late[i], push_max=push_max[i], head=head[i],
+                      mode=modes[i], post_prev_us=post[i - 1] if i else None,
+                      escalated_prev=esc_flag[i - 1] if i else None,
+                      push_pre_max=pre_push[i][0], credit_pre_max=pre_push[i][1])
+                 for i in np.nonzero(miss)[0][:40]]
     pe = work / pass_work
     whole_n = sum(m == "whole" for m in modes)
     return dict(cond=None, period_us=T_us, n=n_slots, lead_us=lead_us,
@@ -400,7 +416,10 @@ def run_partial_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=
                                            if modes[i] == "partial")),
                 host_late_us=q(host_late, (50, 99, 99.9)),
                 launch_late_us=q(launch_late, (50, 99, 99.9)),
-                push_max_us=q(push_max, (50, 99, 99.9)), misses=late_miss)
+                push_max_us=q(push_max, (50, 99, 99.9)), misses=late_miss,
+                post_slot_host_us=q(post, (50, 99, 99.9)),
+                push_pre_max_us=q([p[0] for p in pre_push], (50, 99, 99.9)),
+                credit_pre_max_us=q([p[1] for p in pre_push], (50, 99, 99.9)))
 
 
 def part_llm(args, out, smids, n_sm):
@@ -411,11 +430,24 @@ def part_llm(args, out, smids, n_sm):
     kernels = load_kernels()
     hi = torch.cuda.Stream(priority=-1)
     ai = torch.cuda.Stream(priority=0)
-    n = 1000 if args.quick else 5000
+    n = args.n or (1000 if args.quick else 5000)
     lead = 100.0                                  # section 11's lead for k4
     fracs = [float(f) for f in args.fracs.split(",")]
     out["fracs"], out["workloads"] = fracs, []
-    for B, S in ([(1, 2048)] if args.quick else [(1, 2048), (4, 2048)]):
+    cuphy = None
+    if args.slot == "cuphy":
+        from aerial_slot import AerialSlot
+        rx, layers, mcs = (int(v) for v in args.cuphy.split(","))
+        cuphy = AerialSlot(hi, rx=rx, layers=layers, mcs=mcs,
+                           threaded=not args.cuphy_inline)
+        out["slot"] = cuphy.stats()
+        out["slot"]["alone_us"] = cuphy.alone_us
+        print("cuPHY slot:", json.dumps(out["slot"]), flush=True)
+    batches = ([int(b) for b in args.batches.split(",")] if args.batches
+               else [1] if args.quick else [1, 4])
+    plans = [p for p in PLANS if not args.periods
+             or p[0] in [float(t) for t in args.periods.split(",")]]
+    for B, S in [(b, 2048) for b in batches]:
         ids = torch.randint(0, 150000, (B, S), device="cuda")
         wl = dict(B=B, S=S, tokens_per_pass=B * S, runs=[], alone_passes_per_s={})
         with torch.no_grad():
@@ -432,13 +464,15 @@ def part_llm(args, out, smids, n_sm):
                 wl["alone_passes_per_s"][nm] = pps
             print(f"B={B} S={S} alone tok/s:",
                   {k: round(v * B * S) for k, v in wl["alone_passes_per_s"].items()}, flush=True)
-            for T_us, slot_us in PLANS:
-                slot = Slot(slot_us, hi)
+            for T_us, slot_us in plans:
+                slot = Slot(slot_us, hi) if cuphy is None else cuphy
                 plan = [("alone", None), ("whole", None)] + [
                     ("partial", smids[:max(1, int(round(f * n_sm)))]) for f in fracs]
                 for cond, freed in plan:
                     gc.collect()
                     gc.disable()
+                    if cuphy is not None:
+                        cuphy.reset_counts()
                     if cond == "alone":
                         r = run_mm("alone", slot, n, T_us, None, 0.0, [], None)
                         r.update(passes_per_s=0.0)
@@ -454,6 +488,7 @@ def part_llm(args, out, smids, n_sm):
                     r["cond"] = (cond if cond != "partial"
                                  else f"partial_{round(100 * len(freed) / n_sm)}")
                     r["slot_alone_graph_us"] = slot.alone_us
+                    r["slot"] = slot.stats()
                     r["tokens_per_s"] = r["passes_per_s"] * B * S
                     r["frac_of_cublas_alone"] = (r["passes_per_s"]
                                                  / wl["alone_passes_per_s"]["torch"])
@@ -466,12 +501,123 @@ def part_llm(args, out, smids, n_sm):
         out["workloads"].append(wl)
 
 
+def part_llm_gated(args, out, smids, n_sm):
+    """The LLM next to the cuPHY slot with a GPU-timed release (bench/gpu_timed.py)."""
+    from aerial_slot import AerialSlot
+    from gpu_timed import GatedSlots, GpuClock, run_gated
+    from llm.preempt import PreemptStream
+    from llm.qwen import Qwen2, load_kernels
+    from run_llm_coloc import Feeder, PreFeeder, calibrate, calibrate_pre
+    model = Qwen2(args.model)
+    kernels = load_kernels()
+    ai = torch.cuda.Stream(priority=0)
+    n = args.n or (1000 if args.quick else 5000)
+    lead = 100.0
+    fracs = [float(f) for f in args.fracs.split(",")]
+    out["fracs"], out["workloads"], out["release"] = fracs, [], "gpu_timed"
+    rx, layers, mcs = (int(v) for v in args.cuphy.split(","))
+    slots = [AerialSlot(torch.cuda.Stream(priority=-1), rx=rx, layers=layers, mcs=mcs,
+                        threaded=False) for _ in range(args.pipelines)]
+    out["slot"] = slots[0].stats()
+    out["slot"]["alone_us"] = slots[0].alone_us
+    clock = GpuClock()
+    print(f"cuPHY slot ({len(slots)} pipelines, GPU-timed release):", json.dumps(out["slot"]),
+          flush=True)
+
+    def slot_stats():
+        st = [sl.stats() for sl in slots]
+        return dict(slot_kind="cuphy_pusch", pipelines=len(slots),
+                    slots_checked=sum(x["slots_checked"] for x in st),
+                    crc_fail=sum(x["crc_fail"] for x in st),
+                    byte_fail=sum(x["byte_fail"] for x in st))
+
+    batches = ([int(b) for b in args.batches.split(",")] if args.batches
+               else [1] if args.quick else [1, 4])
+    plans = [p for p in PLANS if not args.periods
+             or p[0] in [float(t) for t in args.periods.split(",")]]
+    for B, S in [(b, 2048) for b in batches]:
+        ids = torch.randint(0, 150000, (B, S), device="cuda")
+        wl = dict(B=B, S=S, tokens_per_pass=B * S, runs=[], alone_passes_per_s={})
+        with torch.no_grad():
+            torch_feed = Feeder(model, ids, "torch")
+            _, pps, _ = calibrate(torch_feed, ai, 2 if args.quick else 5)
+            wl["alone_passes_per_s"]["torch"] = pps
+            whole = PreFeeder(PreemptStream(model, kernels, ai, poll_every=4), ids)
+            part = PreFeeder(PreemptStream(model, kernels, ai, poll_every=4), ids)
+            part.ps.enable_partial(smids[:1])
+            cal = {}
+            for nm, pf in (("whole", whole), ("partial", part)):
+                p50, pw, pps = calibrate_pre(pf, ai, 2 if args.quick else 5)
+                cal[nm] = (p50, pw)
+                wl["alone_passes_per_s"][nm] = pps
+            print(f"B={B} S={S} alone tok/s:",
+                  {k: round(v * B * S) for k, v in wl["alone_passes_per_s"].items()}, flush=True)
+            dummy = torch.zeros(1, dtype=torch.int32, device="cuda")
+            for T_us, _ in plans:
+                plan = [("alone", None), ("whole", None)] + [
+                    ("partial", smids[:max(1, int(round(f * n_sm)))]) for f in fracs]
+                for cond, freed in plan:
+                    gc.collect()
+                    gc.disable()
+                    for sl in slots:
+                        sl.reset_counts()
+                    with torch.cuda.stream(ai):
+                        if cond == "alone":
+                            gs = GatedSlots(slots, dummy, 0)
+                            run_gated("alone", gs, clock, 200, T_us, lead)
+                            r = run_gated("alone", gs, clock, n, T_us, lead)
+                        else:
+                            pf = whole if cond == "whole" else part
+                            if cond == "partial":
+                                part.ps.enable_partial(freed)
+                            gs = GatedSlots(slots, pf.ps.flag.t, 1)
+                            kw = dict(pf=pf, p50=cal[cond][0], pass_work=cal[cond][1],
+                                      mem_bound=MEM_BOUND)
+                            for sl in slots:
+                                sl.reset_counts()
+                            run_gated(cond, gs, clock, 200, T_us, lead, **kw)
+                            for sl in slots:
+                                sl.reset_counts()
+                            r = run_gated(cond, gs, clock, n, T_us, lead, **kw)
+                            if cond == "partial":
+                                r["freed_smids"] = freed
+                    gc.enable()
+                    r["cond"] = (cond if cond != "partial"
+                                 else f"partial_{round(100 * len(freed) / n_sm)}")
+                    r["slot"] = slot_stats()
+                    r["tokens_per_s"] = r["passes_per_s"] * B * S
+                    r["frac_of_cublas_alone"] = (r["passes_per_s"]
+                                                 / wl["alone_passes_per_s"]["torch"])
+                    wl["runs"].append(r)
+                    print("run", json.dumps({k: r[k] for k in (
+                        "cond", "period_us", "miss_at_T", "tokens_per_s", "frac_of_cublas_alone")}),
+                          json.dumps({k: round(v, 1) for k, v in r["response_us"].items()
+                                      if k in ("p50", "p99", "max")}),
+                          "slot", json.dumps(r["slot"]), flush=True)
+                    torch.cuda.synchronize()
+        out["workloads"].append(wl)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--part", choices=("matmul", "llm"), required=True)
     ap.add_argument("--fracs", default="0.2,0.3", help="SM fractions for --part llm")
     ap.add_argument("--model", default=os.path.join(HERE, "..", "models", "Qwen2.5-1.5B"))
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--n", type=int, default=0, help="slots per condition (default 5000)")
+    ap.add_argument("--batches", default="", help="LLM batch sizes, e.g. 4 (default 1,4)")
+    ap.add_argument("--periods", default="", help="slot periods in us, e.g. 500")
+    ap.add_argument("--slot", choices=("synthetic", "cuphy"), default="synthetic",
+                    help="the high-priority slot: the synthetic graph or a real cuPHY PUSCH "
+                         "receive (needs pyAerial in this process)")
+    ap.add_argument("--cuphy", default="4,1,27", help="rx antennas, layers, MCS index")
+    ap.add_argument("--release", choices=("host", "gpu"), default="host",
+                    help="who times the stop and the slot's start: the host loop, or a gate "
+                         "kernel on the slot stream (bench/gpu_timed.py)")
+    ap.add_argument("--pipelines", type=int, default=3,
+                    help="cuPHY pipelines taking turns with --release gpu")
+    ap.add_argument("--cuphy-inline", action="store_true",
+                    help="run the cuPHY setup on the scheduler thread (default: a worker)")
     args = ap.parse_args()
     faulthandler.dump_traceback_later(120, repeat=True)   # where a hang is, in the log
     torch.backends.cuda.matmul.allow_tf32 = False
@@ -480,11 +626,19 @@ def main():
     n_sm = torch.cuda.get_device_properties(0).multi_processor_count
     smids = sm_ids(n_sm)
     out["sm_count"], out["smids"] = n_sm, smids
-    (part_matmul if args.part == "matmul" else part_llm)(args, out, smids, n_sm)
+    if args.part == "matmul":
+        part_matmul(args, out, smids, n_sm)
+    elif args.release == "gpu":
+        assert args.slot == "cuphy", "the GPU-timed release is written for the cuPHY slot"
+        part_llm_gated(args, out, smids, n_sm)
+    else:
+        part_llm(args, out, smids, n_sm)
     tag = f"{out['env']['gpu'].replace(' ', '_')}-{time.strftime('%Y%m%d-%H%M%S')}"
     d = os.path.join(HERE, "..", "results", tag)
     os.makedirs(d, exist_ok=True)
-    name = f"partial_coloc_{args.part}.json"
+    sfx = ("" if args.slot != "cuphy" else "_cuphy_gpu" if args.release == "gpu"
+           else "_cuphy_inline" if args.cuphy_inline else "_cuphy")
+    name = f"partial_coloc_{args.part}{sfx}.json"
     with open(os.path.join(d, name), "w") as f:
         json.dump(out, f, indent=1)
     print("wrote", os.path.join(d, name))

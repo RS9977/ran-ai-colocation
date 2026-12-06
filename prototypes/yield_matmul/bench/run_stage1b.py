@@ -97,6 +97,12 @@ class Slot:
             self.graph.replay()
             self.ev.record()
 
+    def after(self, r=None, t_done=None):
+        """Host work between slots (none here; a real PHY slot checks and sets up)."""
+
+    def stats(self):
+        return dict(slot_kind="synthetic", reps=self.reps)
+
 
 def ai_alone_tflops(a, b, seconds=2.0):
     torch.cuda.synchronize()

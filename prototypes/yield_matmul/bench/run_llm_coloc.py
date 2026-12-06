@@ -449,6 +449,7 @@ def run_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=8):
                 while not ps.drained(queue):
                     pass
                 t_idle = NS()
+            slot.after(r, t_done)
             if stopped:
                 stops += 1
                 yl.append((t_idle - t_req) / 1e3)
@@ -458,7 +459,7 @@ def run_pre(slot, n_slots, T_us, pf, ai, lead_us, p50, pass_work, depth=8):
                                   host_late_us=host_late[-1],
                                   queued=[u.key for u, _ in queue]))
             launched += 1
-            k_next = max(k + 1, -(-(t_done - t0) // T))
+            k_next = max(k + 1, -(-(NS() - t0) // T))
             skipped += k_next - k - 1
             k = k_next
             if stopped:

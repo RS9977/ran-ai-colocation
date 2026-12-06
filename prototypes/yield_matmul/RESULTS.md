@@ -592,3 +592,166 @@ Reading:
 
 Limits: one GPU model, one run per setting on the final code; a synthetic slot; a fixed
 freed set; the host loop is Python.
+
+## 13. A real 5G uplink slot: cuPHY PUSCH receive next to Qwen2.5 prefill
+
+Sections 7 to 12 use a synthetic slot (FFTs and small GEMMs in a CUDA graph). Here the
+slot is a real one: the PUSCH receiver of NVIDIA cuPHY (Aerial CUDA-Accelerated RAN,
+Apache 2.0) through pyAerial: channel estimation, equalization, soft demapping, LDPC
+decoding and CRC of a 100 MHz uplink slot (273 PRBs, 30 kHz), 4 rx antennas, 1 layer,
+MCS 27 (64-QAM), 24,078 bytes per slot, from a cuPHY-transmitted block through an 8-tap
+Rayleigh channel at 30 dB. `bench/aerial_slot.py`; setup, patch and job script in
+`aerial/README.md`. It runs in NVIDIA's Aerial container (CUDA 13, torch 2.12.1,
+Triton 3.7.1), in the same process as the LLM, on the high-priority slot stream; every
+slot's transport block is checked (CRC flag and bytes).
+
+**The slot alone** (pyAerial benchmark, 200 slots each, all decoded):
+
+| configuration | per-slot host setup (p50) | slot on the GPU (p50 / p99) |
+|---|---|---|
+| 4 rx, 1 layer, MCS 27 (24 KB) | 363 µs | 105 / 111 µs |
+| 4 rx, 2 layers, MCS 27 (48 KB) | 266 µs | 114 / 122 µs |
+| 2 rx, 1 layer, MCS 10 (6 KB) | 237 µs | 138 / 145 µs |
+
+So the real slot is lighter on the GPU (~11 % of T = 1 ms, ~22 % of 0.5 ms) than the
+synthetic one (~20 %), but needs ~0.3 ms of host setup per slot. CUDA-graph mode was
+~20 µs slower than streams here; streams are used.
+
+**The host setup was the first obstacle.** pyAerial's setup is C++ that holds the GIL
+(and converts Python parameter objects on every call). On the scheduler thread it left
+the AI 11 to 19 % of its throughput; on a worker thread it fought the spinning scheduler
+for the GIL, took 0.4 to 1.2 ms, and slots waited for it. The fix (a small patch to the
+PUSCH binding, `aerial/pyaerial_pusch_nogil.patch`): `run_pusch_rx` releases the GIL,
+and a new `resetup_pusch_rx` re-runs setup phases 1 and 2 on the already converted
+parameters with no GIL at all. The slot's configuration is fixed, so the parameters are
+converted once (a gNB gets new ones from the MAC each slot, in C++). The setup then runs
+on a worker thread right after each slot (p50 140 to 230 µs next to the AI) and the
+scheduler is not held (launch p99 < 0.4 µs late). Every slot decoded with the patch
+(41,600 checked here).
+
+**Next to Qwen2.5-1.5B prefill, host-timed release** (`run_partial_coloc.py --part llm
+--slot cuphy --fracs 0.2,0.4`, the scheduler of sections 11 and 12: the host raises the
+stop at the lead and launches the slot at its release; k4 stream, lead 100 µs, 5,000
+slots each, `results/NVIDIA_L40S-20261206-003010/partial_coloc_llm_cuphy.json`; AI
+throughput relative to cuBLAS/SDPA prefill alone under torch 2.12, 47,207 tokens/s at
+4 × 2048 and 48,100 at 1 × 2048):
+
+| workload, T | condition | slot p50 / p99 / p99.9 / max (µs) | misses | AI kept |
+|---|---|---|---|---|
+| 4 × 2048, 1 ms | slot alone | 106 / 119 / 303 / 629 | 0 | |
+| | whole-GPU stop | 120 / 139 / 395 / 1390 | 1 | 70 % |
+| | partial 20 % | 153 / 243 / 282 / 1109 | 1 | **92 %** |
+| | partial 40 % | 140 / 229 / 327 / 488 | 0 | 88 % |
+| 4 × 2048, 0.5 ms | slot alone | 120 / 278 / 356 / 894 | 4 | |
+| | whole-GPU stop | 113 / 153 / 383 / 996 | 3 | 38 % |
+| | partial 20 % | 149 / 404 / 646 / 1204 | 10 | **80 %** |
+| | partial 40 % | 136 / 441 / 610 / 1175 | 16 | 73 % |
+| 1 × 2048, 1 ms | slot alone | 106 / 116 / 295 / 705 | 0 | |
+| | whole-GPU stop | 119 / 129 / 165 / 896 | 0 | 60 % |
+| | partial 20 % | 138 / 192 / 283 / 654 | 0 | **76 %** |
+| | partial 40 % | 131 / 163 / 258 / 947 | 0 | 74 % |
+| 1 × 2048, 0.5 ms | slot alone | 126 / 346 / 864 / 1832 | 9 | |
+| | whole-GPU stop | 113 / 194 / 473 / 1601 | 4 | 27 % |
+| | partial 20 % | 118 / 151 / 375 / 1094 | 3 | **43 %** |
+| | partial 40 % | 125 / 181 / 592 / 2508 | 6 | 45 % |
+
+Reading:
+- **With the real slot, partial yield keeps 73 to 92 % of the AI's throughput at 4 × 2048
+  against 38 to 70 % for the whole-GPU stop, and 43 to 76 % against 27 to 60 % at
+  1 × 2048.** The gap is larger at T = 0.5 ms, where a whole-GPU stop pauses the AI for
+  a larger share of the time.
+- **The real slot shares the GPU better than the synthetic one.** On 20 % of the SMs it
+  takes ~1.4x its time alone (p50 153 against 106 µs), against 2.3x for the synthetic
+  slot on 20 %: cuPHY's kernels at this size do not need the whole GPU.
+- **Misses are 0 to 16 of 5,000 (≤ 0.3 %), and they are host-side.** Every miss comes
+  with the host raising the stop or launching the slot late, and the slot alone misses
+  too at T = 0.5 ms (4 and 9). Reruns on a busier node (load 14 to 15; the cluster's
+  nodes are shared) gave up to 40 misses. The causes, from per-slot timelines: the OS
+  descheduling the scheduler for 0.5 to 23 ms, the setup thread starved (setup up to
+  3.9 ms), the re-issue after an escalated slot (370 to 650 µs) running into the next
+  lead, and an occasional 0.5 ms kernel push. None came from the GPU work.
+- **Decoding never failed:** 0 CRC or byte errors in 41,600 slots, in every condition.
+
+**GPU-timed release: zero misses** (`--release gpu`, `bench/gpu_timed.py`). The host no
+longer decides when a slot starts. Each slot is queued about two periods ahead behind a
+one-thread *gate* kernel on the slot stream, which spins on the GPU clock
+(`%globaltimer`): at the lead it raises the AI stop flag (whole, or partial on the slot's
+SMs) and tells the host through a pinned host word; at the release it exits and the
+cuPHY slot starts. A *release* kernel after the slot stamps the end, lowers a partial
+stop and reports whether the activation escalated it. Three cuPHY pipelines take turns,
+each on its own high-priority stream, because cuPHY's setup synchronizes the stream it
+uses. All per-slot work for a pipeline (HARQ buffer reset, setup phases 1 and 2, gate
+launch, cuPHY run, release launch) runs on that pipeline's native C++ thread without the
+GIL (`queue_gated_slot` in the binding patch); the gate and release are plain CUDA
+compiled once with NVRTC. The scheduler only posts a request (a few µs) and, after a
+slot has ended, re-issues or rejoins the AI and credits finished work; none of that is
+on the slot's path. cuPHY's outputs live in pinned memory, so its end-of-slot copies do
+not block. Responses are measured on the GPU, from the scheduled release to the release
+kernel's stamp. (`results/NVIDIA_L40S-20261206-014403/partial_coloc_llm_cuphy_gpu.json`,
+5,000 slots each; figure `results/cuphy_coloc.png`.)
+
+| workload, T | condition | slot p50 / p99 / p99.9 / max (µs) | misses | AI kept (host-timed) |
+|---|---|---|---|---|
+| 4 × 2048, 1 ms | slot alone | 102 / 109 / 111 / 112 | 0 | |
+| | whole-GPU stop | 112 / 156 / 169 / 188 | 0 | 74 % (70 %) |
+| | partial 20 % | 144 / 237 / 249 / 254 | 0 | **90 %** (92 %) |
+| | partial 40 % | 131 / 201 / 224 / 229 | 0 | 79 % (88 %) |
+| 4 × 2048, 0.5 ms | slot alone | 104 / 110 / 112 / 130 | 0 | |
+| | whole-GPU stop | 118 / 161 / 179 / 189 | 0 | 39 % (38 %) |
+| | partial 20 % | 141 / 223 / 237 / 244 | 0 | **81 %** (80 %) |
+| | partial 40 % | 128 / 182 / 223 / 226 | 0 | 69 % (73 %) |
+| 1 × 2048, 1 ms | slot alone | 103 / 110 / 111 / 114 | 0 | |
+| | whole-GPU stop | 111 / 117 / 118 / 124 | 0 | 62 % (60 %) |
+| | partial 20 % | 132 / 148 / 152 / 159 | 0 | **79 %** (76 %) |
+| | partial 40 % | 119 / 134 / 139 / 140 | 0 | 71 % (74 %) |
+| 1 × 2048, 0.5 ms | slot alone | 103 / 110 / 111 / 112 | 0 | |
+| | whole-GPU stop | 111 / 134 / 142 / 151 | 0 | 33 % (27 %) |
+| | partial 20 % | 134 / 161 / 357 / 401 | 0 | **67 %** (43 %) |
+| | partial 40 % | 126 / 158 / 276 / 307 | 0 | 60 % (45 %) |
+
+Reading:
+- **No slot missed: 0 of 80,000, and 0 decode failures in 80,800 checked slots.** The
+  gate raised the stop and started the slot within 1.4 µs of schedule in every slot,
+  so the slot's response is now set by the GPU alone: the worst is 401 µs, well inside
+  even T = 0.5 ms. The tails of the host-timed run (up to 2.5 ms) are gone, including
+  for the slot alone.
+- **A repeat on a busier node is not quite clean: 4 misses in 80,000**
+  (`results/NVIDIA_L40S-20261206-015249/partial_coloc_llm_cuphy_gpu.json`, node load 8.9
+  against 2.5; the outputs were poisoned after each check, so a late copy could not
+  pass on the previous slot's bytes: 0 decode failures in 80,800). Three are
+  consecutive slots at 4 × 2048, T = 0.5 ms, whole-GPU stop: the scheduler was held off
+  the CPU for about 2 ms, longer than the ~1 ms the slots are queued ahead, so their
+  gates were launched 0.5 to 0.9 ms after their lead. The fourth (1 × 2048, T = 0.5 ms,
+  partial 20 %) was started on time but ran 500 µs on the GPU instead of ~130, missing
+  by 0.2 µs; the slot was neither escalated nor late, so the GPU work itself was slow
+  (not yet explained; the host-timed run showed similar rare slow slots under partial
+  20 %). AI throughput matched the first run within 1 to 6 points. Queueing further
+  ahead (more pipelines) and a dedicated node would address the first kind; the second
+  needs a closer look at which AI kernels share the GPU with the slow slots.
+- **The AI mostly keeps its throughput.** The whole-GPU stop and partial 20 % keep as
+  much or more than with the host-timed release (most at 1 × 2048, T = 0.5 ms: 67 against 43 %,
+  as the scheduler no longer spends the gap before each slot waiting to launch it).
+  Partial 40 % keeps 3 to 9 points less at three settings (not investigated; one run
+  each).
+- **Partial yield still keeps far more than a whole-GPU stop:** 69 to 90 % against 39
+  to 74 % at 4 × 2048, and 60 to 79 % against 33 to 62 % at 1 × 2048.
+- A first version with the gate in Triton and the setup and launches on the Python
+  scheduler thread also had no misses in 15 of 16 settings, but lost AI throughput to the
+  ~230 µs of per-slot host work, and one setting had a single ~0.5 s host stall (likely a
+  Triton recompile of the gate) that cost 1,922 slots. Moving all per-slot work to the
+  native threads and the gate to precompiled CUDA fixed both.
+
+Correctness on the container's torch 2.12 / Triton 3.7: the 22 tests pass, and
+`run_partial_check.py --quick` gives bit-identical output under every partial and global
+stop (matmul, attention, Qwen2.5), with the probe never sharing an SM with the AI. One of
+three greedy generations now differs from Hugging Face after the first token ("subframe"
+against "radio frame"); the logit error against Hugging Face is no larger than on the
+prototype's own torch 2.4 (relative 0.010 and 0.015, top-1 agreement 1.0), so it is a
+near-tie that flips.
+
+Limits: one slot configuration (single cell, single UE, fixed parameters), one run per
+setting; the slot's GPU time is short (~110 µs), so this does not test a slot that fills
+most of T. With the GPU-timed release a slot is safe only if the host queues it before
+its lead (here about two periods ahead; a host stall longer than that would still cost
+slots), and each pipeline's gate kernel holds one single-thread block spinning until its
+release, up to about two periods. The AI's re-issue and crediting still run in Python.

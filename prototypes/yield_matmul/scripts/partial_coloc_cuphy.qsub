@@ -1,0 +1,27 @@
+#!/bin/bash -l
+# Partial yield with a real 5G uplink slot (NVIDIA cuPHY PUSCH receive, via pyAerial) next to the LLM, inside NVIDIA's Aerial container, on one GPU of an SGE batch cluster.
+# Set up once as in aerial/README.md, then submit from this directory:
+#   qsub -P <project> -l gpu_type=L40S -v AERIAL_DIR=<dir> scripts/partial_coloc_cuphy.qsub [--fracs 0.2,0.4] [--release gpu] [--quick] [--cuphy 4,1,27]
+# AERIAL_DIR holds aerial.sif (the container image), src/ (the Aerial source, built and patched) and venv/.
+#$ -N yield_partial_cuphy
+#$ -l gpus=1
+#$ -l h_rt=04:00:00
+#$ -pe omp 4
+#$ -j y
+#$ -o logs/$JOB_NAME.$JOB_ID.log
+#$ -cwd
+
+set -euo pipefail
+: "${AERIAL_DIR:?set AERIAL_DIR (see aerial/README.md)}"
+echo "host $(hostname)  job ${JOB_ID:-local}  gpu ${CUDA_VISIBLE_DEVICES:-?}"
+nvidia-smi --query-gpu=name,driver_version,clocks.max.sm,temperature.gpu --format=csv
+singularity exec --nv -B "$AERIAL_DIR/src:/opt/nvidia/cuBB" -B "$AERIAL_DIR:/work" -B "$PWD:/ran" \
+    "$AERIAL_DIR/aerial.sif" bash --noprofile --norc -c '
+set -euo pipefail
+export TMPDIR=/tmp HF_HUB_OFFLINE=1 TRITON_CACHE_DIR=/ran/.triton_cache_aerial
+export PYTHONPATH=/opt/nvidia/cuBB/pyaerial/src:/ran/bench
+export LD_LIBRARY_PATH=/opt/nvidia/cuBB/build-pyaerial-x86/cuPHY/src/cuphy:${LD_LIBRARY_PATH:-}
+. /work/venv/bin/activate
+cd /ran
+python bench/run_partial_coloc.py --part llm --slot cuphy "$@"
+' bash "$@"

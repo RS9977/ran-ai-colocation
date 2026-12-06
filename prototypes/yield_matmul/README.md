@@ -116,6 +116,26 @@ programs on some SMs leave:
 - Saved tiles are claimed with tickets, so programs resuming at the same time go for
   different tiles instead of racing for one.
 
+## A real 5G uplink slot (`bench/aerial_slot.py`, `aerial/`)
+
+`--slot cuphy` replaces the synthetic slot with the PUSCH receiver of NVIDIA cuPHY
+([Aerial CUDA-Accelerated RAN](https://github.com/NVIDIA/aerial-cuda-accelerated-ran),
+through pyAerial): channel estimation, equalization, demapping, LDPC decoding and CRC of
+one 100 MHz uplink slot, run on the slot stream in the same process as the LLM, with every
+slot's transport block checked. It runs inside NVIDIA's Aerial container with its own
+torch; setup steps in `aerial/README.md`, and a small patch to pyAerial's PUSCH binding
+(`aerial/pyaerial_pusch_nogil.patch`) so the per-slot setup runs on a native thread
+without the GIL.
+
+With `--release gpu` (`bench/gpu_timed.py`) the GPU, not the host, times each slot: the
+slot is queued about two periods ahead behind a one-thread gate kernel that spins on the
+GPU clock, raises the AI stop at the lead and starts the slot at its release, and a
+release kernel after it lowers the stop. Three cuPHY pipelines take turns, and all
+per-slot work (setup and launches) runs on their native threads. With it no slot missed
+its deadline in 80,000, and a repeat on a busier node missed 4 (a 2 ms host stall and one
+slow slot; RESULTS.md section 13); the host-timed release missed 0 to 16 of 5,000 per
+setting, all from host delays.
+
 ## The LLM (`llm/`)
 
 `llm/qwen.py` loads Qwen2.5-1.5B (or another Qwen2-family model) from its safetensors files
@@ -157,6 +177,7 @@ qsub -P <project> -l gpu_type=L40S scripts/llm_preempt_check.qsub  # step 2b out
 qsub -P <project> -l gpu_type=L40S scripts/partial_check.qsub      # partial yield: output, placement
 qsub -P <project> -l gpu_type=L40S scripts/partial_coloc.qsub --part matmul  # partial yield timing
 qsub -P <project> -l gpu_type=L40S scripts/partial_coloc.qsub --part llm --fracs 0.2,0.4
+qsub -P <project> -l gpu_type=L40S -v AERIAL_DIR=<dir> scripts/partial_coloc_cuphy.qsub --fracs 0.2,0.4 --release gpu  # real slot
 # CPU-only tests of the pass (no GPU needed)
 python -m pytest -q tests
 ```
@@ -183,3 +204,7 @@ Details and tables in `RESULTS.md`; the figure is regenerated with `python bench
 ![LLM co-location](results/llm_coloc.png)
 
 The LLM figure is regenerated with `python bench/make_llm_figure.py`.
+
+![A real 5G uplink slot next to the LLM](results/cuphy_coloc.png)
+
+The real-slot figure is regenerated with `python bench/make_cuphy_figure.py`.
