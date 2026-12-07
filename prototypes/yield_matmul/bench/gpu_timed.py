@@ -210,7 +210,7 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
     gs.reset(n)
     queue = collections.deque()
     work, escal, whole_slots, rejoins, held_mb = 0.0, 0, 0, 0, 0
-    carry = False
+    carry, forced = False, 0
     post, enq_host = [], []
     nxt = getattr(pf, "held", None) if pf is not None else None
     g0 = clock.now() + 3_000_000
@@ -236,6 +236,30 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
     def mb_running():
         return any(u.key in mem_bound and not e.query() for u, e in queue)
 
+    def guard_mb(k_lo):
+        """A memory-bound op restarted by a re-issue or a rejoin must not overlap a
+        partial stop either: demote the pending partial slots whose gate has not fired,
+        and turn a fired one into a whole stop (the host raises the flag to 1; the
+        release only lowers a 2, so the slot is then handled as escalated)."""
+        nonlocal carry, forced
+        if cond != "partial" or not mb_running():
+            return
+        for k in range(k_lo, min(k_lo + P, n)):
+            if not gs.promoted[k % P]:
+                continue
+            if not gs.raised(k):
+                gs.set_mode(k % P, 1, wait=True)
+                if not gs.raised(k):
+                    continue
+                gs.promoted[k % P] = True           # fired meanwhile, maybe as partial
+            if gs.ended(k) or int(gs.hn[k % P, MODE]) != 2:
+                continue
+            with torch.cuda.stream(gs.side):
+                gs.flag.fill_(1)
+            gs.side.synchronize()
+            carry = True                            # re-issue at the next slot handled
+            forced += 1
+
     def enqueue(k):
         if cond == "partial":
             if not mb_running() and not (nxt is not None and nxt.key in mem_bound):
@@ -247,10 +271,23 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
     for k in range(min(P, n)):
         enqueue(k)
     h = 0                                        # next slot to handle
+    # diagnostics: the AI units in flight at some point between handling slot h-1 and
+    # slot h (so over slot h's run), and the longest gap between two passes of this loop
+    alongside, pushed = [], []
+    gap_max, gaps, t_prev = 0, [], NS()
     while h < n:
+        t_now = NS()
+        gap_max = max(gap_max, t_now - t_prev)
+        t_prev = t_now
         s = gs.slots[h % P]
         if gs.ended(h):
             tp = NS()
+            if pf is not None:
+                ks = list(dict.fromkeys(pushed + [u.key for u, _ in queue]))
+                alongside.append(ks)
+                pushed = [u.key for u, _ in queue]
+            gaps.append(gap_max / 1e3)
+            gap_max = 0
             s.finish()
             if cond != "alone":
                 p = h % P
@@ -271,11 +308,17 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
                     for u in done:
                         work += p50.get(u.key, 0.0)
                     queue = again
+                    pushed.extend(u.key + "@reissue" for u, _ in queue
+                                  if u.key in mem_bound)
+                    guard_mb(h + 1)
                 else:
                     ps.flag.raised = False
                     ev = torch.cuda.Event()
                     ev.record()                 # the slot has ended: nothing to wait for
                     rejoins += ps._rejoin(queue, ev)
+                    pushed.extend(u.key + "@rejoin" for u, _ in queue
+                                  if u.key in mem_bound)
+                    guard_mb(h + 1)
                 gs.promoted[p] = False
             post.append((NS() - tp) / 1e3)
             h += 1
@@ -310,6 +353,7 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
                 held_mb += 1
                 continue
         ps.push(queue, u)
+        pushed.append(u.key + ("@push" if u.key in mem_bound else ""))
     if pf is not None:
         pf.held = nxt
     for sl in gs.slots:
@@ -336,11 +380,32 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
                             enqueue_margin=float(gs.enq_margin[i]), mode=int(st[i, 2]),
                             old_flag=int(st[i, 4]))
                        for i in np.nonzero(miss)[0][:40]])
+    # host stalls: the longest loop gap before each slot was handled
+    gaps = np.asarray(gaps)
+    out.update(loop_gap_us=q(gaps, (50, 99, 99.9)),
+               loop_gap_top=[dict(slot=int(i), gap_us=float(gaps[i]))
+                             for i in np.argsort(-gaps)[:10]])
+    # slow slots: more than twice the median GPU time, with what the AI was running
+    slow = np.nonzero(slot_gpu > 2 * np.median(slot_gpu))[0]
+    out["slow_slots"] = int(len(slow))
+    if pf is not None and len(alongside) == n:
+        mb = mem_bound or set()
+        out["slow_slot_detail"] = [
+            dict(slot=int(i), slot_gpu=float(slot_gpu[i]), resp=float(resp[i]),
+                 mode=int(st[i, 2]), old_flag=int(st[i, 4]),
+                 mem_bound=sorted(k for k in alongside[i] if k.split("@")[0] in mb),
+                 ai_units=alongside[i]) for i in slow[:40]]
+        def share(idx):
+            return (float(np.mean([any(k.split("@")[0] in mb for k in alongside[i])
+                                   for i in idx]))
+                    if len(idx) else None)
+        out["mem_bound_alongside_share"] = dict(slow=share(slow), all=share(range(n)))
     if pf is not None:
         pe = work / pass_work
         out.update(seconds=dur, pass_equiv=pe, passes_per_s=pe / dur,
                    escalated_slots=escal, whole_stop_slots=whole_slots if cond == "partial"
                    else n, rejoins=rejoins, mem_bound_holds=held_mb,
+                   mem_bound_forced_whole=forced,
                    modes=dict(zip(*np.unique(st[:, 2], return_counts=True))))
         out["modes"] = {int(a): int(b) for a, b in out["modes"].items()}
     else:

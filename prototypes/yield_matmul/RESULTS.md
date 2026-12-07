@@ -687,54 +687,63 @@ compiled once with NVRTC. The scheduler only posts a request (a few µs) and, af
 slot has ended, re-issues or rejoins the AI and credits finished work; none of that is
 on the slot's path. cuPHY's outputs live in pinned memory, so its end-of-slot copies do
 not block. Responses are measured on the GPU, from the scheduled release to the release
-kernel's stamp. (`results/NVIDIA_L40S-20261206-014403/partial_coloc_llm_cuphy_gpu.json`,
+kernel's stamp. (`results/NVIDIA_L40S-20261207-032255/partial_coloc_llm_cuphy_gpu.json`,
 5,000 slots each; figure `results/cuphy_coloc.png`.)
+
+A memory-bound AI op (`lm_head_part`) is never run alongside a partial stop (section 12).
+The first GPU-timed runs still let it through in two places: when the scheduler
+re-issued or rejoined the AI after a slot, it could start `lm_head_part` while the next
+slot's partial gate was already queued. Those slots ran 2 to 4 times longer on the GPU
+(110 slow slots of 5,000 at 1 × 2048, T = 0.5 ms, partial 20 %, each with `lm_head_part`
+restarted by a re-issue or rejoin; `results/NVIDIA_L40S-20261207-030806`). The scheduler
+now checks after every re-issue and rejoin: a queued partial gate that has not fired is
+switched to a whole-GPU stop, and one that already fired is raised to whole. With that
+check the same setting had no slow slots (`results/NVIDIA_L40S-20261207-031449`), and
+the full run below has none in any setting.
 
 | workload, T | condition | slot p50 / p99 / p99.9 / max (µs) | misses | AI kept (host-timed) |
 |---|---|---|---|---|
-| 4 × 2048, 1 ms | slot alone | 102 / 109 / 111 / 112 | 0 | |
-| | whole-GPU stop | 112 / 156 / 169 / 188 | 0 | 74 % (70 %) |
-| | partial 20 % | 144 / 237 / 249 / 254 | 0 | **90 %** (92 %) |
-| | partial 40 % | 131 / 201 / 224 / 229 | 0 | 79 % (88 %) |
-| 4 × 2048, 0.5 ms | slot alone | 104 / 110 / 112 / 130 | 0 | |
-| | whole-GPU stop | 118 / 161 / 179 / 189 | 0 | 39 % (38 %) |
-| | partial 20 % | 141 / 223 / 237 / 244 | 0 | **81 %** (80 %) |
-| | partial 40 % | 128 / 182 / 223 / 226 | 0 | 69 % (73 %) |
-| 1 × 2048, 1 ms | slot alone | 103 / 110 / 111 / 114 | 0 | |
-| | whole-GPU stop | 111 / 117 / 118 / 124 | 0 | 62 % (60 %) |
-| | partial 20 % | 132 / 148 / 152 / 159 | 0 | **79 %** (76 %) |
-| | partial 40 % | 119 / 134 / 139 / 140 | 0 | 71 % (74 %) |
-| 1 × 2048, 0.5 ms | slot alone | 103 / 110 / 111 / 112 | 0 | |
-| | whole-GPU stop | 111 / 134 / 142 / 151 | 0 | 33 % (27 %) |
-| | partial 20 % | 134 / 161 / 357 / 401 | 0 | **67 %** (43 %) |
-| | partial 40 % | 126 / 158 / 276 / 307 | 0 | 60 % (45 %) |
+| 4 × 2048, 1 ms | slot alone | 101 / 108 / 109 / 110 | 0 | |
+| | whole-GPU stop | 111 / 151 / 165 / 173 | 0 | 74 % (70 %) |
+| | partial 20 % | 139 / 227 / 241 / 247 | 0 | **92 %** (92 %) |
+| | partial 40 % | 125 / 155 / 211 / 224 | 0 | 79 % (88 %) |
+| 4 × 2048, 0.5 ms | slot alone | 100 / 108 / 109 / 111 | 0 | |
+| | whole-GPU stop | 115 / 156 / 171 / 181 | 0 | 38 % (38 %) |
+| | partial 20 % | 137 / 223 / 234 / 242 | 0 | **83 %** (80 %) |
+| | partial 40 % | 125 / 174 / 218 / 220 | 0 | 69 % (73 %) |
+| 1 × 2048, 1 ms | slot alone | 99 / 108 / 109 / 110 | 0 | |
+| | whole-GPU stop | 110 / 116 / 117 / 119 | 0 | 61 % (60 %) |
+| | partial 20 % | 132 / 145 / 151 / 159 | 0 | **80 %** (76 %) |
+| | partial 40 % | 117 / 132 / 136 / 144 | 0 | 71 % (74 %) |
+| 1 × 2048, 0.5 ms | slot alone | 100 / 107 / 108 / 109 | 0 | |
+| | whole-GPU stop | 109 / 138 / 145 / 151 | 0 | 30 % (27 %) |
+| | partial 20 % | 131 / 163 / 167 / 175 | 0 | **67 %** (43 %) |
+| | partial 40 % | 124 / 156 / 163 / 246 | 0 | 60 % (45 %) |
 
 Reading:
-- **No slot missed: 0 of 80,000, and 0 decode failures in 80,800 checked slots.** The
-  gate raised the stop and started the slot within 1.4 µs of schedule in every slot,
-  so the slot's response is now set by the GPU alone: the worst is 401 µs, well inside
-  even T = 0.5 ms. The tails of the host-timed run (up to 2.5 ms) are gone, including
-  for the slot alone.
-- **A repeat on a busier node is not quite clean: 4 misses in 80,000**
-  (`results/NVIDIA_L40S-20261206-015249/partial_coloc_llm_cuphy_gpu.json`, node load 8.9
-  against 2.5; the outputs were poisoned after each check, so a late copy could not
-  pass on the previous slot's bytes: 0 decode failures in 80,800). Three are
-  consecutive slots at 4 × 2048, T = 0.5 ms, whole-GPU stop: the scheduler was held off
-  the CPU for about 2 ms, longer than the ~1 ms the slots are queued ahead, so their
-  gates were launched 0.5 to 0.9 ms after their lead. The fourth (1 × 2048, T = 0.5 ms,
-  partial 20 %) was started on time but ran 500 µs on the GPU instead of ~130, missing
-  by 0.2 µs; the slot was neither escalated nor late, so the GPU work itself was slow
-  (not yet explained; the host-timed run showed similar rare slow slots under partial
-  20 %). AI throughput matched the first run within 1 to 6 points. Queueing further
-  ahead (more pipelines) and a dedicated node would address the first kind; the second
-  needs a closer look at which AI kernels share the GPU with the slow slots.
+- **No slot missed: 0 of 80,000, no slow slots, and 0 decode failures in 80,800 checked
+  slots.** The gate raised the stop and started the slot within 2 µs of schedule in
+  every slot, so the slot's response is set by the GPU alone: the worst is 247 µs, about
+  half of T = 0.5 ms. The tails of the host-timed run (up to 2.5 ms) are gone, including
+  for the slot alone. The guard raised a partial stop to whole in at most 73 of 5,000
+  slots (1 × 2048, T = 0.5 ms) and 6 or fewer at 4 × 2048.
+- **Host stalls are hidden but not ruled out.** The scheduler loop was off the CPU for up
+  to 1.6 ms in this run (node load 4 to 5) without a miss, because the slots are queued
+  about two periods ahead. Earlier runs on busier nodes, before the guard, missed 1
+  (`results/NVIDIA_L40S-20261206-233205`) and 4 (`results/NVIDIA_L40S-20261206-015249`,
+  node load 8.9) of 80,000: three were consecutive slots whose gates were queued late
+  after a ~2 ms stall, longer than the queue-ahead at T = 0.5 ms; the others were the
+  slow slots described above. Queueing further ahead with 5 pipelines instead of 3 made
+  things worse (up to 515 misses per setting, gates late on the GPU although queued
+  early; `results/NVIDIA_L40S-20261206-205217`, not investigated further), so the runs
+  use 3.
 - **The AI mostly keeps its throughput.** The whole-GPU stop and partial 20 % keep as
   much or more than with the host-timed release (most at 1 × 2048, T = 0.5 ms: 67 against 43 %,
   as the scheduler no longer spends the gap before each slot waiting to launch it).
   Partial 40 % keeps 3 to 9 points less at three settings (not investigated; one run
   each).
-- **Partial yield still keeps far more than a whole-GPU stop:** 69 to 90 % against 39
-  to 74 % at 4 × 2048, and 60 to 79 % against 33 to 62 % at 1 × 2048.
+- **Partial yield still keeps far more than a whole-GPU stop:** 69 to 92 % against 38
+  to 74 % at 4 × 2048, and 60 to 80 % against 30 to 61 % at 1 × 2048.
 - A first version with the gate in Triton and the setup and launches on the Python
   scheduler thread also had no misses in 15 of 16 settings, but lost AI throughput to the
   ~230 µs of per-slot host work, and one setting had a single ~0.5 s host stall (likely a

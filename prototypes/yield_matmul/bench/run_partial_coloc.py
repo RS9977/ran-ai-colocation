@@ -593,7 +593,8 @@ def part_llm_gated(args, out, smids, n_sm):
                         "cond", "period_us", "miss_at_T", "tokens_per_s", "frac_of_cublas_alone")}),
                           json.dumps({k: round(v, 1) for k, v in r["response_us"].items()
                                       if k in ("p50", "p99", "max")}),
-                          "slot", json.dumps(r["slot"]), flush=True)
+                          "slot", json.dumps(r["slot"]), "slow", r.get("slow_slots"),
+                          "gap_max", round(r["loop_gap_us"]["max"]), flush=True)
                     torch.cuda.synchronize()
         out["workloads"].append(wl)
 

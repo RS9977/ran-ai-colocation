@@ -131,9 +131,11 @@ With `--release gpu` (`bench/gpu_timed.py`) the GPU, not the host, times each sl
 slot is queued about two periods ahead behind a one-thread gate kernel that spins on the
 GPU clock, raises the AI stop at the lead and starts the slot at its release, and a
 release kernel after it lowers the stop. Three cuPHY pipelines take turns, and all
-per-slot work (setup and launches) runs on their native threads. With it no slot missed
-its deadline in 80,000, and a repeat on a busier node missed 4 (a 2 ms host stall and one
-slow slot; RESULTS.md section 13); the host-timed release missed 0 to 16 of 5,000 per
+per-slot work (setup and launches) runs on their native threads. With it, and a guard that
+keeps a memory-bound AI op from starting next to a queued partial stop, no slot missed its
+deadline in 80,000 and the worst response was 247 µs (RESULTS.md section 13; earlier runs
+on busier nodes missed 1 and 4, from host stalls longer than the queue-ahead and from the
+op the guard now blocks); the host-timed release missed 0 to 16 of 5,000 per
 setting, all from host delays.
 
 ## The LLM (`llm/`)
