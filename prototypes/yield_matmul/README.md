@@ -1,34 +1,39 @@
-# Yieldable GPU kernels for RAN and AI on one GPU
+# Sharing a GPU between the 5G physical layer and an LLM: the prototype
 
-A GPU that runs the 5G physical layer is idle for most of every slot, but one long AI
-kernel still on the GPU when a slot arrives makes the slot miss its deadline. Here the AI
-kernels are **yieldable**: they poll a stop flag and leave the GPU within tens of
-microseconds, saving their partial work. The scheduler needs no prediction of how long
-an AI kernel will run. All results are measured on an NVIDIA L40S server GPU (142 SMs).
+**No cuPHY slot missed its deadline, and the LLM kept 83–92% of its throughput.**
+
+In AI-RAN, the GPU that runs the 5G physical layer also serves AI workloads. A slot
+arrives every 0.5 ms at 30 kHz subcarrier spacing and must finish before the next one
+starts, but once an AI kernel occupies the SMs, the GPU does not interrupt it for a newly
+arrived PHY kernel. This prototype changes only the AI side: the LLM's kernels can
+**pause** on request within tens of microseconds. cuPHY's GPU code is not modified, and
+the LLM's outputs are unchanged. All results are measured on an NVIDIA L40S server GPU
+(142 SMs).
 
 ## Result
 
-A real uplink slot (NVIDIA cuPHY PUSCH receive, through pyAerial) next to Qwen2.5-1.5B
-prefill on one dedicated NVIDIA L40S, at slot periods T = 1 ms and 0.5 ms:
+The unmodified cuPHY PUSCH receiver (through pyAerial) next to Qwen2.5-1.5B prefill, in
+one process on one NVIDIA L40S, at T = 0.5 ms (the real slot rate) and 1 ms
+(relaxed):
 
-- **0 of 80,000 slots missed their deadline** (60,000 next to the LLM, 20,000 with the
-  slot alone as a reference), and no transport block failed to decode.
-- Without control (the same AI never stopped, the slot on a high-priority stream),
-  13,132 of 20,000 slots missed.
-- Worst slot response: 247 µs.
-- AI throughput kept: 60 to 92 % with partial yield, against 30 to 74 % with a whole-GPU
-  stop.
+- **With the gate kernel, no slot missed its deadline** in either pause case, and no
+  transport block failed to decode. That is 5,000 slots per case, 60,000 slots next to
+  the LLM in total. Worst slot response: 247 µs.
+- **Without control** (the same LLM never paused, the receiver on a high-priority
+  stream), 13,132 of 20,000 slots missed.
+- **LLM throughput kept with a partial pause on 20 % of the SMs:** 83–92 % at batch 4,
+  against 38–74 % for a full pause. At batch 1: 67–80 % against 30–61 %.
 
 ![A real 5G uplink slot next to the LLM](results/cuphy_coloc.png)
 
-| Prefill (batch × tokens), T | Misses, no control | Misses, with yield | Worst response | AI kept: whole-GPU stop | partial 20 % | partial 40 % |
+| Prefill (batch × tokens), T | Misses, no control | Misses, with pausing | Worst response | AI kept: full pause | partial 20 % | partial 40 % |
 |---|---|---|---|---|---|---|
 | 4 × 2048, 1 ms | 3,707 | 0 | 247 µs | 74 % | 92 % | 79 % |
 | 4 × 2048, 0.5 ms | 4,908 | 0 | 242 µs | 38 % | 83 % | 69 % |
 | 1 × 2048, 1 ms | 1,286 | 0 | 159 µs | 61 % | 80 % | 71 % |
 | 1 × 2048, 0.5 ms | 3,231 | 0 | 246 µs | 30 % | 67 % | 60 % |
 
-5,000 slots per condition; "with yield" covers the whole-GPU stop and both partial
+5,000 slots per condition; "with pausing" covers the full pause and both partial
 settings, and "worst response" is over those. No control is a separate run of the same
 code on a busier node. The slot is a 100 MHz uplink (273 PRBs, 30 kHz), 4 rx
 antennas, 1 layer, MCS 27, and takes 105 µs (p50) alone on the GPU. Full tables are in
@@ -38,45 +43,50 @@ antennas, 1 layer, MCS 27, and takes 105 µs (p50) alone on the GPU. Full tables
 
 | Stage | Result | Code | RESULTS.md |
 |---|---|---|---|
-| 1. Yieldable matmul, hand-written | yields with a p99 of 32 to 37 µs, for about 2 to 11 % of throughput | `yieldmm/`, `bench/run_stage1.py` | 1 to 6 |
-| 1b. Co-location, synthetic slot | unmanaged: responses of 3.8 to 7.4 ms; yield gate: 0 misses | `bench/run_stage1b.py` | 7 |
+| 1. Pausable matmul, hand-written | pauses with a p99 of 32 to 37 µs, for about 2 to 11 % of throughput | `yieldmm/`, `bench/run_stage1.py` | 1 to 6 |
+| 1b. Co-location, synthetic slot | no control: responses of 3.8 to 7.4 ms; with pausing: 0 misses | `bench/run_stage1b.py` | 7 |
 | 2. Source-to-source pass | generated matmul stops as fast as the hand-written one (p50 25 against 24 µs) | `yieldpass/`, `bench/run_stage2.py` | 8 |
 | LLM 1. Qwen2.5-1.5B on generated kernels | stop and resume bit-identical in all 8 cases | `llm/`, `bench/run_llm_check.py` | 9 |
-| LLM 2, 2b. Stoppable op stream | 0 misses in 5000 slots per condition; AI kept 68 to 71 % at T = 1 ms, 40 to 49 % at 0.5 ms (4 × 2048) | `llm/preempt.py`, `llm/guarded.py`, `bench/run_llm_coloc.py`, `bench/run_llm_preempt_check.py` | 10, 11 |
-| Partial yield, synthetic slot | AI kept 78 to 87 %, against 46 to 67 % for a whole-GPU stop (4 × 2048) | `bench/run_partial_check.py`, `bench/run_partial_coloc.py` | 12 |
-| Real cuPHY slot, GPU-timed release | the result above | `bench/aerial_slot.py`, `bench/gpu_timed.py`, `aerial/` | 13 |
+| LLM 2, 2b. Fully pausable LLM | 0 misses in 5000 slots per condition; AI kept 68 to 71 % at T = 1 ms, 40 to 49 % at 0.5 ms (4 × 2048) | `llm/preempt.py`, `llm/guarded.py`, `bench/run_llm_coloc.py`, `bench/run_llm_preempt_check.py` | 10, 11 |
+| Partial pause, synthetic slot | AI kept 78 to 87 %, against 46 to 67 % for a full pause (4 × 2048) | `bench/run_partial_check.py`, `bench/run_partial_coloc.py` | 12 |
+| Real cuPHY slot, gate kernel | the result above | `bench/aerial_slot.py`, `bench/gpu_timed.py`, `aerial/` | 13 |
 
 ## Terms
+
+The code, its flags and [RESULTS.md](RESULTS.md) use older names: *yield* or
+*stop* for a pause, *whole-GPU stop* for a full pause, *partial yield* for a partial
+pause, and *GPU-timed release* for the gate kernel.
 
 | Term | Meaning here |
 |---|---|
 | slot, release | the periodic RAN workload; the instant it is due to start, every T |
 | response, miss | slot finish minus its release; a miss is a response longer than T |
-| lead | how long before the release the AI is told to stop |
-| whole-GPU stop | every AI program stops for the slot |
-| partial yield | only the AI programs on the SMs freed for the slot stop (20 % or 40 % of the SMs) |
-| GPU-timed release | a kernel on the GPU clock raises the stop and starts the slot, instead of the host |
-| AI kept | AI throughput next to the slot, as a share of cuBLAS/SDPA prefill alone |
+| pause | an AI kernel leaves the GPU on request and later resumes where it was |
+| full pause | every AI program pauses for the slot |
+| partial pause | only the AI programs on the SMs named by the flag pause (20 % or 40 % of the SMs) |
+| gate kernel | a kernel on the GPU clock sets the flag and lets the slot start, instead of the host |
+| lead | how long before the release the flag is set |
+| AI kept | LLM throughput next to the slot, as a share of cuBLAS/SDPA prefill alone |
 
 ## How it works
 
-**Yieldable kernels.** Each AI kernel is a persistent Triton kernel with one program per
-SM, taking output tiles from a shared queue. It polls a stop flag in device memory
-between tiles, and optionally every N steps of its inner loop (k4 = every 4). On a stop
-it saves its partial result, and the next launch resumes it.
+**1. Kernels that can pause.** `yieldpass/` is a source-to-source pass that rewrites an
+ordinary Triton kernel before Triton compiles it. The rewritten kernel checks a flag in
+GPU memory between output tiles, and optionally every N steps of its inner loop (k4 =
+every 4). On a pause it saves its partial result and later resumes without redoing
+finished work. The LLM's matmul and attention kernels are written in plain Triton and
+rewritten by the pass; its short ops check the flag on entry.
 
-**The pass.** `yieldpass/` rewrites an ordinary Triton kernel into that form before
-Triton compiles it. It works out which loop variables must be saved. The LLM's matmul
-and attention kernels are generated this way, and its short ops check the flag on entry,
-so the whole forward pass can be stopped and re-issued.
+**2. Partial pause.** The flag can name a set of SMs. The LLM pauses only there and keeps
+running on the rest. Two bandwidth-heavy ops slow the slot through memory bandwidth, so
+they get a full pause: the host sets it in the slot's gate kernel for the output layer,
+and the activation kernel turns a partial pause into a full one itself. Full pauses
+happen in 17–25 % of slots at batch size 4.
 
-**Partial yield.** The stop can name a set of SMs. Programs on those SMs leave, the
-others keep running, and extra programs rejoin after the slot. Memory-bound AI ops slow
-the slot through memory bandwidth, so they get a whole-GPU stop instead.
-
-**GPU-timed release.** The host queues each slot about two periods ahead, behind a gate
-kernel that waits on the GPU clock. The gate stops the AI at the lead and lets the slot
-start at its release. A late host therefore does not delay the slot.
+**3. The GPU sets the flag on time.** The host queues a small gate kernel in front of the
+receiver, about two slots ahead. It waits on the GPU clock and sets the flag shortly
+before the slot; the receiver starts when it ends. After the receiver, the flag is
+cleared. A late host therefore does not delay the slot.
 
 ## Running
 
@@ -101,8 +111,8 @@ qsub -P <project> -l gpu_type=L40S scripts/llm_check.qsub  # LLM step 1 (output 
 qsub -P <project> -l gpu_type=L40S scripts/llm_ops.qsub    # per-op GPU and host time
 qsub -P <project> -l gpu_type=L40S scripts/llm_coloc.qsub  # LLM steps 2 and 2b (co-location)
 qsub -P <project> -l gpu_type=L40S scripts/llm_preempt_check.qsub  # step 2b output check
-qsub -P <project> -l gpu_type=L40S scripts/partial_check.qsub      # partial yield: output, placement
-qsub -P <project> -l gpu_type=L40S scripts/partial_coloc.qsub --part matmul  # partial yield timing
+qsub -P <project> -l gpu_type=L40S scripts/partial_check.qsub      # partial pause: output, placement
+qsub -P <project> -l gpu_type=L40S scripts/partial_coloc.qsub --part matmul  # partial pause timing
 qsub -P <project> -l gpu_type=L40S scripts/partial_coloc.qsub --part llm --fracs 0.2,0.4
 qsub -P <project> -l gpu_type=L40S -v AERIAL_DIR=<dir> scripts/partial_coloc_cuphy.qsub --fracs 0.2,0.4 --release gpu  # real slot
 # CPU-only tests of the pass (no GPU needed)
@@ -119,10 +129,10 @@ The figures are regenerated with `python bench/make_figure.py`,
 
 | Path | Contents |
 |---|---|
-| `yieldmm/` | hand-written yieldable matmul and its runtime |
+| `yieldmm/` | hand-written pausable matmul and its runtime |
 | `yieldpass/` | the source-to-source pass, its runtime and example kernels |
 | `llm/` | Qwen2.5 as a stream of ops, its kernels, the stoppable stream |
-| `bench/` | benchmarks, the real slot, the GPU-timed release, figure and debug scripts |
+| `bench/` | benchmarks, the real slot, the gate kernel, figure and debug scripts |
 | `aerial/`, `scripts/`, `tests/` | Aerial setup and patch, SGE job scripts, CPU-only tests of the pass |
 | `results/` | result files per run, and the figures |
 
@@ -132,13 +142,16 @@ it.
 
 ## Limitations
 
-- One slot configuration (single cell, single UE, fixed parameters), one GPU model, one
-  run per setting. The slot is short (about 110 µs), so a slot that fills most of T is
-  not tested.
+- Zero misses is a measurement, not a guarantee.
+- One slot configuration (single cell, single UE, fixed parameters, no fronthaul or L2),
+  one GPU model, one run per setting. The slot is short (about 110 µs), so a slot that
+  fills most of T is not tested.
 - A host stall longer than the queue-ahead (about two periods) can still cost slots.
-  Earlier runs on busier nodes missed 1 and 4 of 80,000, and a repeat of the whole-GPU
-  stop on a node at load 10 missed 125 of 20,000, all from late-started gates. A run
-  on a dedicated node is pending.
+  Earlier full runs on busier nodes missed 1 and 4 slots, and a repeat of the full pause
+  on a node at load 10 missed 125 of 20,000, all from late-started gates. A run with the
+  whole node reserved (no other jobs) is pending.
+- Slot timing comes from the test harness, not from radio sample arrival; the GPU clock
+  is not synchronized to the network clock; the receiver shares the LLM's process.
 - Prefill only; decode is not measured. The AI's re-issue path still runs in Python.
 - The pass accepts kernels with one reduction loop.
 

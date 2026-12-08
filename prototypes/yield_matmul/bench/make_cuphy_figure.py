@@ -1,4 +1,4 @@
-"""Partial yield with a real 5G uplink slot (cuPHY PUSCH receive) next to Qwen2.5 prefill,
+"""Partial pause with a real 5G uplink slot (cuPHY PUSCH receive) next to Qwen2.5 prefill,
 from the committed result file (CPU only).
 
     python bench/make_cuphy_figure.py   ->  results/cuphy_coloc.png
@@ -14,14 +14,15 @@ from make_figure import FREE, INK, INK2, REF, RES, YIELD, hbars  # noqa: E402
 from make_llm_figure import PART, miss_bars  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
-# GPU-timed release (bench/gpu_timed.py) with the memory-bound guard
+# gate kernels on the GPU clock (bench/gpu_timed.py) with the memory-bound guard
 CUPHY = os.path.join(RES, "NVIDIA_L40S-20261207-032255", "partial_coloc_llm_cuphy_gpu.json")
 # no control (the AI never stopped; the slot keeps only its stream priority): a separate
 # run of the same code, on a busier node
 NONE = os.path.join(RES, "NVIDIA_L40S-20261207-171316", "partial_coloc_llm_cuphy_gpu.json")
-CONDS = [("alone", "slot alone (no AI)", REF), ("none", "no control", FREE),
-         ("whole", "whole-GPU stop", YIELD),
-         ("partial_20", "partial, 20 % of SMs", PART), ("partial_40", "partial, 40 % of SMs", PART)]
+CONDS = [("alone", "receiver alone (no LLM)", REF), ("none", "no control", FREE),
+         ("whole", "full pause", YIELD),
+         ("partial_20", "partial pause, 20 % of SMs", PART),
+         ("partial_40", "partial pause, 40 % of SMs", PART)]
 
 
 def fmt_us(v):
@@ -39,7 +40,7 @@ def main():
     wls = sorted(d["workloads"], key=lambda w: -w["B"])
     sl = d["slot"]
     fig, axes = plt.subplots(2, 3, figsize=(19, 11))
-    fig.subplots_adjust(left=0.13, right=0.985, top=0.79, bottom=0.07, wspace=0.62, hspace=0.5)
+    fig.subplots_adjust(left=0.155, right=0.985, top=0.79, bottom=0.07, wspace=0.62, hspace=0.5)
     fig.suptitle("A real 5G uplink slot next to LLM prefill (cuPHY PUSCH receive and "
                  "Qwen2.5-1.5B, NVIDIA L40S)", x=0.015, ha="left", fontsize=14,
                  fontweight="bold", color=INK)
@@ -47,17 +48,17 @@ def main():
              f"Slot: NVIDIA cuPHY PUSCH receiver, 100 MHz (273 PRBs), {sl['rx']} rx antennas, "
              f"{sl['layers']} layer, MCS {sl['mcs']} (64-QAM), {sl['tb_bytes']:,} bytes per slot, "
              "~105 µs on the GPU.\n5,000 slots per condition, every transport block checked "
-             "(0 failures). GPU-timed release: a gate kernel on the GPU clock raises the AI "
-             "stop at the lead\nand starts the slot at its release; the host only queues it "
-             "ahead. A slot misses when it finishes after its deadline T.\nNo control: the same AI "
-             "is never stopped; the slot keeps only its high-priority stream (separate run, "
-             "busier node). Response = slot finish minus its release\n(bar: p99, tick: worst "
-             "of 5,000; log scale). AI throughput is relative to cuBLAS/SDPA prefill alone.",
+             "(0 failures). A gate kernel, queued about two slots ahead, waits on the GPU clock, "
+             "pauses the LLM shortly\nbefore the slot and starts the receiver at the slot "
+             "start. A slot misses when it finishes after its deadline T.\nNo control: the same "
+             "LLM is never paused; the receiver keeps only its high-priority stream (separate "
+             "run, busier node). Response = slot finish minus its release\n(bar: p99, tick: worst "
+             "of 5,000; log scale). LLM throughput is relative to the LLM alone in PyTorch.",
              ha="left", va="top", color=INK2, fontsize=9.5)
-    fig.legend(handles=[Patch(color=REF, label="slot alone"),
+    fig.legend(handles=[Patch(color=REF, label="receiver alone"),
                         Patch(color=FREE, label="no control"),
-                        Patch(color=YIELD, label="whole-GPU stop (k4 stream)"),
-                        Patch(color=PART, label="partial yield")],
+                        Patch(color=YIELD, label="full pause"),
+                        Patch(color=PART, label="partial pause")],
                loc="upper left", bbox_to_anchor=(0.012, 0.845), ncol=4, frameon=False,
                fontsize=9.5, handlelength=1.2)
     for i, T in enumerate((1000.0, 500.0)):
@@ -96,8 +97,8 @@ def main():
         ax.set_title(f"({'be'[i]}) Slot response time, T = {T / 1000:g} ms")
         ax = axes[i, 2]
         hbars(ax, tl, tv, tc, lambda v: f"{v:.0f} %", xlim=(0, 120))
-        ax.set_xlabel("AI prefill throughput kept (% of cuBLAS alone)")
-        ax.set_title(f"({'cf'[i]}) The price in AI throughput, T = {T / 1000:g} ms")
+        ax.set_xlabel("LLM throughput kept (% of the LLM alone in PyTorch)")
+        ax.set_title(f"({'cf'[i]}) The price in LLM throughput, T = {T / 1000:g} ms")
     out = os.path.join(RES, "cuphy_coloc.png")
     fig.savefig(out, dpi=150)
     print("wrote", os.path.relpath(out))
