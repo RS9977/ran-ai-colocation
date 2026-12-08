@@ -1,0 +1,7008 @@
+{
+ "env": {
+  "gpu": "NVIDIA L40S",
+  "sms": 142,
+  "driver_and_max_sm_clock": "610.57.04, 2520 MHz\n610.57.04, 2520 MHz\n610.57.04, 2520 MHz\n610.57.04, 2520 MHz",
+  "torch": "2.12.1+cu132",
+  "triton": "3.7.1",
+  "cuda": "13.2",
+  "python": "3.12.3"
+ },
+ "part": "llm",
+ "sm_count": 142,
+ "smids": [
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  50,
+  51,
+  52,
+  53,
+  54,
+  55,
+  56,
+  57,
+  58,
+  59,
+  60,
+  61,
+  62,
+  63,
+  64,
+  65,
+  66,
+  67,
+  68,
+  69,
+  70,
+  71,
+  72,
+  73,
+  74,
+  75,
+  76,
+  77,
+  78,
+  79,
+  80,
+  81,
+  82,
+  83,
+  84,
+  85,
+  86,
+  87,
+  88,
+  89,
+  90,
+  91,
+  92,
+  93,
+  94,
+  95,
+  96,
+  97,
+  98,
+  99,
+  100,
+  101,
+  102,
+  103,
+  104,
+  105,
+  106,
+  107,
+  108,
+  109,
+  110,
+  111,
+  112,
+  113,
+  114,
+  115,
+  116,
+  117,
+  118,
+  119,
+  120,
+  121,
+  122,
+  123,
+  124,
+  125,
+  126,
+  127,
+  128,
+  129,
+  130,
+  131,
+  132,
+  133,
+  134,
+  135,
+  136,
+  137,
+  138,
+  139,
+  140,
+  141
+ ],
+ "fracs": [
+  0.2,
+  0.3
+ ],
+ "workloads": [
+  {
+   "B": 1,
+   "S": 2048,
+   "tokens_per_pass": 2048,
+   "runs": [
+    {
+     "cond": "none",
+     "period_us": 1000.0,
+     "n": 5000,
+     "lead_us": 100.0,
+     "release": "gpu_timed",
+     "response_us": {
+      "p50": 697.3119999999999,
+      "p99": 1505.9257600000003,
+      "p99.9": 4318.9011840001285,
+      "min": 92.096,
+      "max": 7300.992,
+      "mean": 771.5823104,
+      "n": 5000
+     },
+     "miss_at_T": 1286,
+     "gate_late_us": {
+      "p50": 0.544,
+      "p99": 0.992,
+      "p99.9": 3770.778752000025,
+      "min": 0.032,
+      "max": 7275.04,
+      "mean": 16.4478976,
+      "n": 5000
+     },
+     "start_late_us": {
+      "p50": 0.512,
+      "p99": 0.96,
+      "p99.9": 3670.778752000025,
+      "min": 0.0,
+      "max": 7175.04,
+      "mean": 15.735142399999999,
+      "n": 5000
+     },
+     "slot_gpu_us": {
+      "p50": 677.376,
+      "p99": 1487.872,
+      "p99.9": 1520.64,
+      "min": 91.136,
+      "max": 1622.016,
+      "mean": 755.847168,
+      "n": 5000
+     },
+     "gate_wait_us": {
+      "p50": 1984.7359999999999,
+      "p99": 2506.848,
+      "p99.9": 2574.251328000002,
+      "min": -7275.04,
+      "max": 4354.72,
+      "mean": 1857.3033472,
+      "n": 5000
+     },
+     "clock_offset_change_us": -17.4,
+     "enqueue_host_us": {
+      "p50": 13.812000000000001,
+      "p99": 29.070160000000005,
+      "p99.9": 40.007951000000396,
+      "min": 6.939,
+      "max": 58.472,
+      "mean": 14.2369918,
+      "n": 5000
+     },
+     "post_slot_host_us": {
+      "p50": 19.304499999999997,
+      "p99": 50.95777000000004,
+      "p99.9": 66.17759400000033,
+      "min": 8.323,
+      "max": 697.815,
+      "mean": 19.412488,
+      "n": 5000
+     },
+     "misses": [
+      {
+       "slot": 1,
+       "resp": 1089.792,
+       "gate_late": 0.928,
+       "start_late": 0.256,
+       "slot_gpu": 1089.536,
+       "gate_wait": 3454.048,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 5,
+       "resp": 1014.784,
+       "gate_late": 0.672,
+       "start_late": 0.0,
+       "slot_gpu": 1014.784,
+       "gate_wait": 2338.144,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 14,
+       "resp": 1507.264,
+       "gate_late": 0.608,
+       "start_late": 0.96,
+       "slot_gpu": 1506.304,
+       "gate_wait": 2266.528,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 18,
+       "resp": 1279.68,
+       "gate_late": 0.352,
+       "start_late": 0.704,
+       "slot_gpu": 1278.976,
+       "gate_wait": 2114.208,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 20,
+       "resp": 1160.768,
+       "gate_late": 0.224,
+       "start_late": 0.576,
+       "slot_gpu": 1160.192,
+       "gate_wait": 1991.456,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 23,
+       "resp": 1346.432,
+       "gate_late": 0.544,
+       "start_late": 0.896,
+       "slot_gpu": 1345.536,
+       "gate_wait": 1543.648,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 25,
+       "resp": 1357.568,
+       "gate_late": 0.416,
+       "start_late": 0.768,
+       "slot_gpu": 1356.8,
+       "gate_wait": 1947.232,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 27,
+       "resp": 1274.496,
+       "gate_late": 0.288,
+       "start_late": 0.64,
+       "slot_gpu": 1273.856,
+       "gate_wait": 2168.544,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 29,
+       "resp": 1249.792,
+       "gate_late": 0.16,
+       "start_late": 0.512,
+       "slot_gpu": 1249.28,
+       "gate_wait": 2212.704,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 31,
+       "resp": 1258.88,
+       "gate_late": 0.032,
+       "start_late": 0.384,
+       "slot_gpu": 1258.496,
+       "gate_wait": 2303.968,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 33,
+       "resp": 1247.488,
+       "gate_late": 0.928,
+       "start_late": 0.256,
+       "slot_gpu": 1247.232,
+       "gate_wait": 2258.016,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 35,
+       "resp": 1126.528,
+       "gate_late": 0.8,
+       "start_late": 0.128,
+       "slot_gpu": 1126.4,
+       "gate_wait": 2342.112,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 38,
+       "resp": 1347.008,
+       "gate_late": 0.096,
+       "start_late": 0.448,
+       "slot_gpu": 1346.56,
+       "gate_wait": 1601.44,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 40,
+       "resp": 1293.632,
+       "gate_late": 0.992,
+       "start_late": 0.32,
+       "slot_gpu": 1293.312,
+       "gate_wait": 1949.728,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 42,
+       "resp": 1308.864,
+       "gate_late": 0.864,
+       "start_late": 0.192,
+       "slot_gpu": 1308.672,
+       "gate_wait": 2179.232,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 44,
+       "resp": 1249.344,
+       "gate_late": 0.736,
+       "start_late": 0.064,
+       "slot_gpu": 1249.28,
+       "gate_wait": 2256.16,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 53,
+       "resp": 1256.448,
+       "gate_late": 0.672,
+       "start_late": 0.0,
+       "slot_gpu": 1256.448,
+       "gate_wait": 2281.824,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 55,
+       "resp": 1104.768,
+       "gate_late": 0.544,
+       "start_late": 0.896,
+       "slot_gpu": 1103.872,
+       "gate_wait": 2259.424,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 64,
+       "resp": 1303.36,
+       "gate_late": 0.48,
+       "start_late": 0.832,
+       "slot_gpu": 1302.528,
+       "gate_wait": 2054.688,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 66,
+       "resp": 1245.888,
+       "gate_late": 0.352,
+       "start_late": 0.704,
+       "slot_gpu": 1245.184,
+       "gate_wait": 1970.848,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 68,
+       "resp": 1249.856,
+       "gate_late": 0.224,
+       "start_late": 0.576,
+       "slot_gpu": 1249.28,
+       "gate_wait": 2245.408,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 70,
+       "resp": 1283.52,
+       "gate_late": 0.096,
+       "start_late": 0.448,
+       "slot_gpu": 1283.072,
+       "gate_wait": 2303.904,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 72,
+       "resp": 1100.096,
+       "gate_late": 0.992,
+       "start_late": 0.32,
+       "slot_gpu": 1099.776,
+       "gate_wait": 2252.832,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 82,
+       "resp": 1064.64,
+       "gate_late": 0.352,
+       "start_late": 0.704,
+       "slot_gpu": 1063.936,
+       "gate_wait": 1660.576,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 86,
+       "resp": 1273.28,
+       "gate_late": 0.096,
+       "start_late": 0.448,
+       "slot_gpu": 1272.832,
+       "gate_wait": 2574.24,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 97,
+       "resp": 1246.464,
+       "gate_late": 0.928,
+       "start_late": 0.256,
+       "slot_gpu": 1246.208,
+       "gate_wait": 2270.304,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 99,
+       "resp": 1246.336,
+       "gate_late": 0.8,
+       "start_late": 0.128,
+       "slot_gpu": 1246.208,
+       "gate_wait": 2216.16,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 101,
+       "resp": 1119.232,
+       "gate_late": 0.672,
+       "start_late": 0.0,
+       "slot_gpu": 1119.232,
+       "gate_wait": 2308.448,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 106,
+       "resp": 1421.504,
+       "gate_late": 0.864,
+       "start_late": 0.192,
+       "slot_gpu": 1421.312,
+       "gate_wait": 1833.12,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 108,
+       "resp": 1259.584,
+       "gate_late": 0.736,
+       "start_late": 0.064,
+       "slot_gpu": 1259.52,
+       "gate_wait": 1946.912,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 110,
+       "resp": 1256.384,
+       "gate_late": 0.608,
+       "start_late": 0.96,
+       "slot_gpu": 1255.424,
+       "gate_wait": 2211.232,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 112,
+       "resp": 1298.24,
+       "gate_late": 0.48,
+       "start_late": 0.832,
+       "slot_gpu": 1297.408,
+       "gate_wait": 2320.928,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 116,
+       "resp": 1293.888,
+       "gate_late": 0.224,
+       "start_late": 0.576,
+       "slot_gpu": 1293.312,
+       "gate_wait": 2086.688,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 118,
+       "resp": 1119.68,
+       "gate_late": 0.096,
+       "start_late": 0.448,
+       "slot_gpu": 1119.232,
+       "gate_wait": 2149.28,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 121,
+       "resp": 1384.192,
+       "gate_late": 0.416,
+       "start_late": 0.768,
+       "slot_gpu": 1383.424,
+       "gate_wait": 1613.408,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 123,
+       "resp": 1279.616,
+       "gate_late": 0.288,
+       "start_late": 0.64,
+       "slot_gpu": 1278.976,
+       "gate_wait": 1975.008,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 125,
+       "resp": 1156.608,
+       "gate_late": 0.16,
+       "start_late": 0.512,
+       "slot_gpu": 1156.096,
+       "gate_wait": 2249.568,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 132,
+       "resp": 1272.384,
+       "gate_late": 0.224,
+       "start_late": 0.576,
+       "slot_gpu": 1271.808,
+       "gate_wait": 2254.624,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 138,
+       "resp": 1102.016,
+       "gate_late": 0.864,
+       "start_late": 0.192,
+       "slot_gpu": 1101.824,
+       "gate_wait": 2253.984,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 145,
+       "resp": 1345.792,
+       "gate_late": 0.928,
+       "start_late": 0.256,
+       "slot_gpu": 1345.536,
+       "gate_wait": 1906.784,
+       "mode": 0,
+       "old_flag": 0
+      }
+     ],
+     "loop_gap_us": {
+      "p50": 98.3985,
+      "p99": 331.8212500000004,
+      "p99.9": 1105.8523060000443,
+      "min": 20.49,
+      "max": 2991.811,
+      "mean": 104.98478419999999,
+      "n": 5000
+     },
+     "loop_gap_top": [
+      {
+       "slot": 2231,
+       "gap_us": 2991.811
+      },
+      {
+       "slot": 844,
+       "gap_us": 2525.908
+      },
+      {
+       "slot": 3007,
+       "gap_us": 2407.175
+      },
+      {
+       "slot": 4812,
+       "gap_us": 1463.197
+      },
+      {
+       "slot": 4967,
+       "gap_us": 1322.941
+      },
+      {
+       "slot": 686,
+       "gap_us": 1105.635
+      },
+      {
+       "slot": 405,
+       "gap_us": 1051.965
+      },
+      {
+       "slot": 1245,
+       "gap_us": 968.014
+      },
+      {
+       "slot": 517,
+       "gap_us": 746.113
+      },
+      {
+       "slot": 1504,
+       "gap_us": 683.146
+      }
+     ],
+     "slow_slots": 302,
+     "slow_slot_detail": [
+      {
+       "slot": 14,
+       "slot_gpu": 1506.304,
+       "resp": 1507.264,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 25,
+       "slot_gpu": 1356.8,
+       "resp": 1357.568,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 106,
+       "slot_gpu": 1421.312,
+       "resp": 1421.504,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 121,
+       "slot_gpu": 1383.424,
+       "resp": 1384.192,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 209,
+       "slot_gpu": 1445.888,
+       "resp": 1446.144,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 223,
+       "slot_gpu": 1419.264,
+       "resp": 1419.648,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part",
+        "lm_head_part@push"
+       ],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "lm_head_part@push",
+        "lm_head_part"
+       ]
+      },
+      {
+       "slot": 248,
+       "slot_gpu": 1456.128,
+       "resp": 1456.448,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 273,
+       "slot_gpu": 1367.04,
+       "resp": 1367.296,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 291,
+       "slot_gpu": 1367.04,
+       "resp": 1367.168,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 299,
+       "slot_gpu": 1508.352,
+       "resp": 1508.992,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 349,
+       "slot_gpu": 1429.504,
+       "resp": 1430.016,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 353,
+       "slot_gpu": 1521.664,
+       "resp": 1521.92,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 361,
+       "slot_gpu": 1437.696,
+       "resp": 1438.464,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 377,
+       "slot_gpu": 1427.456,
+       "resp": 1428.224,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 379,
+       "slot_gpu": 1497.088,
+       "resp": 1497.728,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 397,
+       "slot_gpu": 1455.104,
+       "resp": 1455.616,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "embed",
+        "norm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 406,
+       "slot_gpu": 1475.584,
+       "resp": 1476.032,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 467,
+       "slot_gpu": 1364.992,
+       "resp": 1365.12,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 545,
+       "slot_gpu": 1373.184,
+       "resp": 1373.44,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 617,
+       "slot_gpu": 1356.8,
+       "resp": 1357.568,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 619,
+       "slot_gpu": 1369.088,
+       "resp": 1369.728,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part",
+        "lm_head_part@push"
+       ],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "lm_head_part@push",
+        "lm_head_part"
+       ]
+      },
+      {
+       "slot": 633,
+       "slot_gpu": 1366.016,
+       "resp": 1366.784,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 635,
+       "slot_gpu": 1364.992,
+       "resp": 1365.632,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 647,
+       "slot_gpu": 1374.208,
+       "resp": 1375.104,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 649,
+       "slot_gpu": 1372.16,
+       "resp": 1372.928,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 653,
+       "slot_gpu": 1364.992,
+       "resp": 1365.504,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 655,
+       "slot_gpu": 1364.992,
+       "resp": 1365.376,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 747,
+       "slot_gpu": 1436.672,
+       "resp": 1437.312,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 749,
+       "slot_gpu": 1428.48,
+       "resp": 1428.992,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 751,
+       "slot_gpu": 1438.72,
+       "resp": 1439.104,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 753,
+       "slot_gpu": 1448.96,
+       "resp": 1449.216,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 755,
+       "slot_gpu": 1455.104,
+       "resp": 1455.232,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 759,
+       "slot_gpu": 1455.104,
+       "resp": 1456.0,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 761,
+       "slot_gpu": 1474.56,
+       "resp": 1475.328,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 763,
+       "slot_gpu": 1487.872,
+       "resp": 1488.512,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 765,
+       "slot_gpu": 1462.272,
+       "resp": 1462.784,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 767,
+       "slot_gpu": 1478.656,
+       "resp": 1479.04,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 769,
+       "slot_gpu": 1436.672,
+       "resp": 1436.928,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 771,
+       "slot_gpu": 1439.744,
+       "resp": 1439.872,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 773,
+       "slot_gpu": 1451.008,
+       "resp": 1451.008,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      }
+     ],
+     "mem_bound_alongside_share": {
+      "slow": 0.029801324503311258,
+      "all": 0.0906
+     },
+     "seconds": 5.000146867,
+     "pass_equiv": 90.21737528106692,
+     "passes_per_s": 18.04294507357056,
+     "escalated_slots": 0,
+     "whole_stop_slots": 0,
+     "rejoins": 0,
+     "mem_bound_holds": 0,
+     "mem_bound_forced_whole": 0,
+     "modes": {
+      "0": 5000
+     },
+     "slot": {
+      "slot_kind": "cuphy_pusch",
+      "pipelines": 3,
+      "slots_checked": 5000,
+      "crc_fail": 0,
+      "byte_fail": 0
+     },
+     "tokens_per_s": 36951.95151067251,
+     "frac_of_cublas_alone": 0.7669991465289153
+    },
+    {
+     "cond": "whole",
+     "period_us": 1000.0,
+     "n": 5000,
+     "lead_us": 100.0,
+     "release": "gpu_timed",
+     "response_us": {
+      "p50": 109.457,
+      "p99": 116.369,
+      "p99.9": 1740.8854800000531,
+      "min": 94.737,
+      "max": 2769.681,
+      "mean": 113.69518240000001,
+      "n": 5000
+     },
+     "miss_at_T": 10,
+     "gate_late_us": {
+      "p50": 0.561,
+      "p99": 1.009,
+      "p99.9": 1740.489704000044,
+      "min": 0.049,
+      "max": 2756.017,
+      "mean": 5.1289104000000005,
+      "n": 5000
+     },
+     "start_late_us": {
+      "p50": 0.529,
+      "p99": 0.977,
+      "p99.9": 1640.489704000044,
+      "min": 0.017,
+      "max": 2656.017,
+      "mean": 4.6955024000000005,
+      "n": 5000
+     },
+     "slot_gpu_us": {
+      "p50": 108.544,
+      "p99": 115.712,
+      "p99.9": 128.00204800000043,
+      "min": 94.208,
+      "max": 149.504,
+      "mean": 108.99968,
+      "n": 5000
+     },
+     "gate_wait_us": {
+      "p50": 2264.975,
+      "p99": 2355.72764,
+      "p99.9": 2385.9156080000093,
+      "min": -2756.017,
+      "max": 4214.223,
+      "mean": 2242.3860207999996,
+      "n": 5000
+     },
+     "clock_offset_change_us": -20.578,
+     "enqueue_host_us": {
+      "p50": 17.5075,
+      "p99": 24.833690000000015,
+      "p99.9": 39.337244000006365,
+      "min": 7.789,
+      "max": 288.647,
+      "mean": 17.7832406,
+      "n": 5000
+     },
+     "post_slot_host_us": {
+      "p50": 341.7635,
+      "p99": 419.48457,
+      "p99.9": 567.3842300000091,
+      "min": 12.886,
+      "max": 928.441,
+      "mean": 342.5699176,
+      "n": 5000
+     },
+     "misses": [
+      {
+       "slot": 325,
+       "resp": 2696.401,
+       "gate_late": 2700.145,
+       "start_late": 2600.145,
+       "slot_gpu": 96.256,
+       "gate_wait": -2700.145,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 697,
+       "resp": 1385.425,
+       "gate_late": 1380.977,
+       "start_late": 1280.977,
+       "slot_gpu": 104.448,
+       "gate_wait": -1380.977,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1491,
+       "resp": 2230.609,
+       "gate_late": 2216.945,
+       "start_late": 2116.945,
+       "slot_gpu": 113.664,
+       "gate_wait": -2216.945,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1492,
+       "resp": 2769.681,
+       "gate_late": 2756.017,
+       "start_late": 2656.017,
+       "slot_gpu": 113.664,
+       "gate_wait": -2756.017,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1937,
+       "resp": 2005.457,
+       "gate_late": 1956.977,
+       "start_late": 1856.977,
+       "slot_gpu": 148.48,
+       "gate_wait": -1956.977,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1938,
+       "resp": 1064.849,
+       "gate_late": 1055.281,
+       "start_late": 955.281,
+       "slot_gpu": 109.568,
+       "gate_wait": -1055.281,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2291,
+       "resp": 1603.921,
+       "gate_late": 1606.641,
+       "start_late": 1506.641,
+       "slot_gpu": 97.28,
+       "gate_wait": -1606.641,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2725,
+       "resp": 2001.105,
+       "gate_late": 1996.657,
+       "start_late": 1896.657,
+       "slot_gpu": 104.448,
+       "gate_wait": -1996.657,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3515,
+       "resp": 1740.625,
+       "gate_late": 1740.273,
+       "start_late": 1640.273,
+       "slot_gpu": 100.352,
+       "gate_wait": -1740.273,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3862,
+       "resp": 1019.537,
+       "gate_late": 999.729,
+       "start_late": 899.729,
+       "slot_gpu": 119.808,
+       "gate_wait": -999.729,
+       "mode": 1,
+       "old_flag": 1
+      }
+     ],
+     "loop_gap_us": {
+      "p50": 360.937,
+      "p99": 446.99570000000057,
+      "p99.9": 667.196311,
+      "min": 24.036,
+      "max": 1009.454,
+      "mean": 362.35635279999997,
+      "n": 5000
+     },
+     "loop_gap_top": [
+      {
+       "slot": 2134,
+       "gap_us": 1009.454
+      },
+      {
+       "slot": 4857,
+       "gap_us": 1003.15
+      },
+      {
+       "slot": 3937,
+       "gap_us": 939.001
+      },
+      {
+       "slot": 2135,
+       "gap_us": 937.909
+      },
+      {
+       "slot": 4838,
+       "gap_us": 667.507
+      },
+      {
+       "slot": 4360,
+       "gap_us": 667.196
+      },
+      {
+       "slot": 4773,
+       "gap_us": 663.123
+      },
+      {
+       "slot": 598,
+       "gap_us": 659.679
+      },
+      {
+       "slot": 699,
+       "gap_us": 593.766
+      },
+      {
+       "slot": 4797,
+       "gap_us": 583.277
+      }
+     ],
+     "slow_slots": 0,
+     "slow_slot_detail": [],
+     "mem_bound_alongside_share": {
+      "slow": null,
+      "all": 0.0934
+     },
+     "seconds": 5.000648064,
+     "pass_equiv": 68.55748809826525,
+     "passes_per_s": 13.709720664370524,
+     "escalated_slots": 0,
+     "whole_stop_slots": 5000,
+     "rejoins": 0,
+     "mem_bound_holds": 0,
+     "mem_bound_forced_whole": 0,
+     "modes": {
+      "1": 5000
+     },
+     "slot": {
+      "slot_kind": "cuphy_pusch",
+      "pipelines": 3,
+      "slots_checked": 5000,
+      "crc_fail": 0,
+      "byte_fail": 0
+     },
+     "tokens_per_s": 28077.507920630833,
+     "frac_of_cublas_alone": 0.5827953255882256
+    },
+    {
+     "cond": "none",
+     "period_us": 500.0,
+     "n": 5000,
+     "lead_us": 100.0,
+     "release": "gpu_timed",
+     "response_us": {
+      "p50": 628.2850000000001,
+      "p99": 2498.6782800000074,
+      "p99.9": 4413.404488000048,
+      "min": 94.413,
+      "max": 5168.909,
+      "mean": 664.3961040000002,
+      "n": 5000
+     },
+     "miss_at_T": 3231,
+     "gate_late_us": {
+      "p50": 0.621,
+      "p99": 2099.5886800000053,
+      "p99.9": 3895.7947920000142,
+      "min": 0.013,
+      "max": 5134.861,
+      "mean": 60.2132176,
+      "n": 5000
+     },
+     "start_late_us": {
+      "p50": 0.557,
+      "p99": 1999.5886800000053,
+      "p99.9": 3795.7947920000142,
+      "min": 0.013,
+      "max": 5034.861,
+      "mean": 47.218606400000006,
+      "n": 5000
+     },
+     "slot_gpu_us": {
+      "p50": 609.28,
+      "p99": 1341.4502400000003,
+      "p99.9": 1490.9460480000005,
+      "min": 89.088,
+      "max": 1516.544,
+      "mean": 617.1774975999999,
+      "n": 5000
+     },
+     "gate_wait_us": {
+      "p50": 522.627,
+      "p99": 1128.7287600000002,
+      "p99.9": 1137.0444400000001,
+      "min": -5134.861,
+      "max": 3201.171,
+      "mean": 458.30945760000003,
+      "n": 5000
+     },
+     "clock_offset_change_us": -12.592,
+     "enqueue_host_us": {
+      "p50": 9.4275,
+      "p99": 22.33113,
+      "p99.9": 33.28071500000015,
+      "min": 6.154,
+      "max": 42.325,
+      "mean": 10.609628,
+      "n": 5000
+     },
+     "post_slot_host_us": {
+      "p50": 10.513,
+      "p99": 31.485780000000016,
+      "p99.9": 58.109470000000094,
+      "min": 6.287,
+      "max": 92.796,
+      "mean": 13.383338,
+      "n": 5000
+     },
+     "misses": [
+      {
+       "slot": 3,
+       "resp": 920.493,
+       "gate_late": 0.589,
+       "start_late": 0.941,
+       "slot_gpu": 919.552,
+       "gate_wait": 592.307,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 4,
+       "resp": 504.461,
+       "gate_late": 0.301,
+       "start_late": 0.653,
+       "slot_gpu": 503.808,
+       "gate_wait": 878.291,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 6,
+       "resp": 1213.517,
+       "gate_late": 0.749,
+       "start_late": 0.077,
+       "slot_gpu": 1213.44,
+       "gate_wait": 209.171,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 7,
+       "resp": 771.885,
+       "gate_late": 0.461,
+       "start_late": 0.813,
+       "slot_gpu": 771.072,
+       "gate_wait": 644.659,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 8,
+       "resp": 527.885,
+       "gate_late": 0.173,
+       "start_late": 0.525,
+       "slot_gpu": 527.36,
+       "gate_wait": 923.475,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 10,
+       "resp": 821.197,
+       "gate_late": 0.621,
+       "start_late": 0.973,
+       "slot_gpu": 820.224,
+       "gate_wait": 372.115,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 11,
+       "resp": 928.429,
+       "gate_late": 0.333,
+       "start_late": 0.685,
+       "slot_gpu": 927.744,
+       "gate_wait": 683.699,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 17,
+       "resp": 646.125,
+       "gate_late": 0.653,
+       "start_late": 1.005,
+       "slot_gpu": 645.12,
+       "gate_wait": 832.883,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 19,
+       "resp": 885.165,
+       "gate_late": 0.077,
+       "start_late": 0.429,
+       "slot_gpu": 884.736,
+       "gate_wait": 345.011,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 23,
+       "resp": 835.885,
+       "gate_late": 0.973,
+       "start_late": 0.301,
+       "slot_gpu": 835.584,
+       "gate_wait": 635.955,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 24,
+       "resp": 865.293,
+       "gate_late": 0.685,
+       "start_late": 0.013,
+       "slot_gpu": 865.28,
+       "gate_wait": 771.411,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 25,
+       "resp": 543.469,
+       "gate_late": 0.397,
+       "start_late": 0.749,
+       "slot_gpu": 542.72,
+       "gate_wait": 1085.043,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 27,
+       "resp": 884.909,
+       "gate_late": 0.845,
+       "start_late": 0.173,
+       "slot_gpu": 884.736,
+       "gate_wait": 276.659,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 28,
+       "resp": 1117.069,
+       "gate_late": 0.557,
+       "start_late": 0.909,
+       "slot_gpu": 1116.16,
+       "gate_wait": 643.539,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 29,
+       "resp": 646.765,
+       "gate_late": 0.269,
+       "start_late": 0.621,
+       "slot_gpu": 646.144,
+       "gate_wait": 1048.307,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 31,
+       "resp": 812.077,
+       "gate_late": 0.717,
+       "start_late": 0.045,
+       "slot_gpu": 812.032,
+       "gate_wait": 87.347,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 32,
+       "resp": 702.221,
+       "gate_late": 0.429,
+       "start_late": 0.781,
+       "slot_gpu": 701.44,
+       "gate_wait": 484.947,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 33,
+       "resp": 666.093,
+       "gate_late": 0.141,
+       "start_late": 0.493,
+       "slot_gpu": 665.6,
+       "gate_wait": 760.691,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 35,
+       "resp": 955.309,
+       "gate_late": 0.589,
+       "start_late": 0.941,
+       "slot_gpu": 954.368,
+       "gate_wait": 246.195,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 36,
+       "resp": 1076.877,
+       "gate_late": 0.301,
+       "start_late": 0.653,
+       "slot_gpu": 1076.224,
+       "gate_wait": 528.083,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 37,
+       "resp": 604.525,
+       "gate_late": 0.013,
+       "start_late": 0.365,
+       "slot_gpu": 604.16,
+       "gate_wait": 932.851,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 39,
+       "resp": 957.229,
+       "gate_late": 0.461,
+       "start_late": 0.813,
+       "slot_gpu": 956.416,
+       "gate_wait": 129.587,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 40,
+       "resp": 1103.373,
+       "gate_late": 0.173,
+       "start_late": 0.525,
+       "slot_gpu": 1102.848,
+       "gate_wait": 529.235,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 41,
+       "resp": 616.685,
+       "gate_late": 0.909,
+       "start_late": 0.237,
+       "slot_gpu": 616.448,
+       "gate_wait": 928.883,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 44,
+       "resp": 1252.749,
+       "gate_late": 0.045,
+       "start_late": 0.397,
+       "slot_gpu": 1252.352,
+       "gate_wait": 519.123,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 45,
+       "resp": 758.893,
+       "gate_late": 0.781,
+       "start_late": 0.109,
+       "slot_gpu": 758.784,
+       "gate_wait": 914.675,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 46,
+       "resp": 509.773,
+       "gate_late": 0.493,
+       "start_late": 0.845,
+       "slot_gpu": 508.928,
+       "gate_wait": 1061.395,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 48,
+       "resp": 1305.869,
+       "gate_late": 0.941,
+       "start_late": 0.269,
+       "slot_gpu": 1305.6,
+       "gate_wait": 284.755,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 49,
+       "resp": 790.509,
+       "gate_late": 0.653,
+       "start_late": 1.005,
+       "slot_gpu": 789.504,
+       "gate_wait": 685.427,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 50,
+       "resp": 563.917,
+       "gate_late": 0.365,
+       "start_late": 0.717,
+       "slot_gpu": 563.2,
+       "gate_wait": 1088.147,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 52,
+       "resp": 1193.101,
+       "gate_late": 0.813,
+       "start_late": 0.141,
+       "slot_gpu": 1192.96,
+       "gate_wait": 333.011,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 53,
+       "resp": 694.125,
+       "gate_late": 0.525,
+       "start_late": 0.877,
+       "slot_gpu": 693.248,
+       "gate_wait": 628.211,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 56,
+       "resp": 1281.037,
+       "gate_late": 0.685,
+       "start_late": 0.013,
+       "slot_gpu": 1281.024,
+       "gate_wait": 314.707,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 57,
+       "resp": 787.181,
+       "gate_late": 0.397,
+       "start_late": 0.749,
+       "slot_gpu": 786.432,
+       "gate_wait": 715.379,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 58,
+       "resp": 541.133,
+       "gate_late": 0.109,
+       "start_late": 0.461,
+       "slot_gpu": 540.672,
+       "gate_wait": 1108.883,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 60,
+       "resp": 1239.949,
+       "gate_late": 0.557,
+       "start_late": 0.909,
+       "slot_gpu": 1239.04,
+       "gate_wait": 254.419,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 61,
+       "resp": 836.205,
+       "gate_late": 0.269,
+       "start_late": 0.621,
+       "slot_gpu": 835.584,
+       "gate_wait": 656.115,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 62,
+       "resp": 559.437,
+       "gate_late": 1.005,
+       "start_late": 0.333,
+       "slot_gpu": 559.104,
+       "gate_wait": 994.323,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 64,
+       "resp": 1237.773,
+       "gate_late": 0.429,
+       "start_late": 0.781,
+       "slot_gpu": 1236.992,
+       "gate_wait": 275.027,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 65,
+       "resp": 831.981,
+       "gate_late": 0.141,
+       "start_late": 0.493,
+       "slot_gpu": 831.488,
+       "gate_wait": 653.171,
+       "mode": 0,
+       "old_flag": 0
+      }
+     ],
+     "loop_gap_us": {
+      "p50": 33.6105,
+      "p99": 216.16094000000012,
+      "p99.9": 499.7887880000228,
+      "min": 8.024,
+      "max": 1100.172,
+      "mean": 59.963886800000004,
+      "n": 5000
+     },
+     "loop_gap_top": [
+      {
+       "slot": 131,
+       "gap_us": 1100.172
+      },
+      {
+       "slot": 2354,
+       "gap_us": 1076.778
+      },
+      {
+       "slot": 268,
+       "gap_us": 999.56
+      },
+      {
+       "slot": 200,
+       "gap_us": 777.934
+      },
+      {
+       "slot": 14,
+       "gap_us": 611.465
+      },
+      {
+       "slot": 454,
+       "gap_us": 499.677
+      },
+      {
+       "slot": 137,
+       "gap_us": 464.269
+      },
+      {
+       "slot": 239,
+       "gap_us": 436.415
+      },
+      {
+       "slot": 1273,
+       "gap_us": 406.172
+      },
+      {
+       "slot": 591,
+       "gap_us": 396.347
+      }
+     ],
+     "slow_slots": 224,
+     "slow_slot_detail": [
+      {
+       "slot": 44,
+       "slot_gpu": 1252.352,
+       "resp": 1252.749,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 48,
+       "slot_gpu": 1305.6,
+       "resp": 1305.869,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 56,
+       "slot_gpu": 1281.024,
+       "resp": 1281.037,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 60,
+       "slot_gpu": 1239.04,
+       "resp": 1239.949,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 64,
+       "slot_gpu": 1236.992,
+       "resp": 1237.773,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 68,
+       "slot_gpu": 1235.968,
+       "resp": 1236.621,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 72,
+       "slot_gpu": 1243.136,
+       "resp": 1243.661,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 76,
+       "slot_gpu": 1244.16,
+       "resp": 1244.557,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 80,
+       "slot_gpu": 1234.944,
+       "resp": 1235.213,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 84,
+       "slot_gpu": 1278.976,
+       "resp": 1279.117,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 92,
+       "slot_gpu": 1270.784,
+       "resp": 1271.693,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 103,
+       "slot_gpu": 1221.632,
+       "resp": 1222.445,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up"
+       ]
+      },
+      {
+       "slot": 128,
+       "slot_gpu": 1490.944,
+       "resp": 3449.613,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 129,
+       "slot_gpu": 1431.552,
+       "resp": 3135.981,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 140,
+       "slot_gpu": 1500.16,
+       "resp": 2969.997,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up",
+        "act"
+       ]
+      },
+      {
+       "slot": 144,
+       "slot_gpu": 1319.936,
+       "resp": 2651.405,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn"
+       ]
+      },
+      {
+       "slot": 145,
+       "slot_gpu": 1375.232,
+       "resp": 2302.957,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn"
+       ]
+      },
+      {
+       "slot": 152,
+       "slot_gpu": 1361.92,
+       "resp": 1361.933,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 210,
+       "slot_gpu": 1240.064,
+       "resp": 1240.781,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 218,
+       "slot_gpu": 1314.816,
+       "resp": 1315.277,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn"
+       ]
+      },
+      {
+       "slot": 231,
+       "slot_gpu": 1283.072,
+       "resp": 1283.885,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 235,
+       "slot_gpu": 1228.8,
+       "resp": 1229.485,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn"
+       ]
+      },
+      {
+       "slot": 244,
+       "slot_gpu": 1416.192,
+       "resp": 1416.333,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part",
+        "lm_head_part@push"
+       ],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "lm_head_part@push",
+        "lm_head_part"
+       ]
+      },
+      {
+       "slot": 262,
+       "slot_gpu": 1324.032,
+       "resp": 1324.109,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 265,
+       "slot_gpu": 1354.752,
+       "resp": 1628.397,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn"
+       ]
+      },
+      {
+       "slot": 266,
+       "slot_gpu": 1264.64,
+       "resp": 1265.613,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 276,
+       "slot_gpu": 1334.272,
+       "resp": 1334.413,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 296,
+       "slot_gpu": 1255.424,
+       "resp": 1255.949,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 317,
+       "slot_gpu": 1310.72,
+       "resp": 1311.341,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 391,
+       "slot_gpu": 1240.064,
+       "resp": 1240.877,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 395,
+       "slot_gpu": 1372.16,
+       "resp": 1372.845,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn"
+       ]
+      },
+      {
+       "slot": 403,
+       "slot_gpu": 1246.208,
+       "resp": 1246.637,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 407,
+       "slot_gpu": 1393.664,
+       "resp": 1393.965,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 432,
+       "slot_gpu": 1225.728,
+       "resp": 1225.997,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 440,
+       "slot_gpu": 1405.952,
+       "resp": 1405.965,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 481,
+       "slot_gpu": 1265.664,
+       "resp": 1266.157,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn"
+       ]
+      },
+      {
+       "slot": 485,
+       "slot_gpu": 1341.44,
+       "resp": 1341.805,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part",
+        "lm_head_part@push"
+       ],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "lm_head_part@push",
+        "lm_head_part"
+       ]
+      },
+      {
+       "slot": 495,
+       "slot_gpu": 1240.064,
+       "resp": 1240.621,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 512,
+       "slot_gpu": 1280.0,
+       "resp": 1280.781,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 520,
+       "slot_gpu": 1275.904,
+       "resp": 1276.429,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      }
+     ],
+     "mem_bound_alongside_share": {
+      "slow": 0.049107142857142856,
+      "all": 0.0756
+     },
+     "seconds": 2.500102143,
+     "pass_equiv": 42.743628248318274,
+     "passes_per_s": 17.096752773879878,
+     "escalated_slots": 0,
+     "whole_stop_slots": 0,
+     "rejoins": 0,
+     "mem_bound_holds": 0,
+     "mem_bound_forced_whole": 0,
+     "modes": {
+      "0": 5000
+     },
+     "slot": {
+      "slot_kind": "cuphy_pusch",
+      "pipelines": 3,
+      "slots_checked": 5000,
+      "crc_fail": 0,
+      "byte_fail": 0
+     },
+     "tokens_per_s": 35014.14968090599,
+     "frac_of_cublas_alone": 0.7267768500381923
+    },
+    {
+     "cond": "whole",
+     "period_us": 500.0,
+     "n": 5000,
+     "lead_us": 100.0,
+     "release": "gpu_timed",
+     "response_us": {
+      "p50": 111.162,
+      "p99": 1410.715600000004,
+      "p99.9": 4086.2008160000323,
+      "min": 91.098,
+      "max": 5429.754,
+      "mean": 144.91900479999998,
+      "n": 5000
+     },
+     "miss_at_T": 68,
+     "gate_late_us": {
+      "p50": 0.538,
+      "p99": 1382.8794400000077,
+      "p99.9": 4086.846480000027,
+      "min": 0.026,
+      "max": 5426.33,
+      "mean": 32.8795296,
+      "n": 5000
+     },
+     "start_late_us": {
+      "p50": 0.538,
+      "p99": 1282.8794400000077,
+      "p99.9": 3986.846480000027,
+      "min": 0.026,
+      "max": 5326.33,
+      "mean": 31.329756800000002,
+      "n": 5000
+     },
+     "slot_gpu_us": {
+      "p50": 110.592,
+      "p99": 138.24,
+      "p99.9": 200.72038400000335,
+      "min": 90.112,
+      "max": 540.672,
+      "mean": 113.589248,
+      "n": 5000
+     },
+     "gate_wait_us": {
+      "p50": 874.854,
+      "p99": 1016.36248,
+      "p99.9": 1054.8948960000018,
+      "min": -5426.33,
+      "max": 3429.094,
+      "mean": 836.2001248,
+      "n": 5000
+     },
+     "clock_offset_change_us": -10.813,
+     "enqueue_host_us": {
+      "p50": 14.725,
+      "p99": 21.32949000000001,
+      "p99.9": 49.11911600000043,
+      "min": 6.213,
+      "max": 81.016,
+      "mean": 14.861491599999999,
+      "n": 5000
+     },
+     "post_slot_host_us": {
+      "p50": 233.645,
+      "p99": 314.94422000000003,
+      "p99.9": 632.1537700000014,
+      "min": 8.206,
+      "max": 2060.894,
+      "mean": 228.09627059999997,
+      "n": 5000
+     },
+     "misses": [
+      {
+       "slot": 405,
+       "resp": 4086.042,
+       "gate_late": 4086.714,
+       "start_late": 3986.714,
+       "slot_gpu": 99.328,
+       "gate_wait": -4086.714,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 406,
+       "resp": 3793.914,
+       "gate_late": 3795.61,
+       "start_late": 3695.61,
+       "slot_gpu": 98.304,
+       "gate_wait": -3795.61,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 408,
+       "resp": 3917.242,
+       "gate_late": 3901.53,
+       "start_late": 3801.53,
+       "slot_gpu": 115.712,
+       "gate_wait": -3901.53,
+       "mode": 1,
+       "old_flag": 0
+      },
+      {
+       "slot": 409,
+       "resp": 3519.642,
+       "gate_late": 3522.362,
+       "start_late": 3422.362,
+       "slot_gpu": 97.28,
+       "gate_wait": -3522.362,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 410,
+       "resp": 3399.546,
+       "gate_late": 3359.258,
+       "start_late": 3259.258,
+       "slot_gpu": 140.288,
+       "gate_wait": -3359.258,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 411,
+       "resp": 2926.17,
+       "gate_late": 2891.002,
+       "start_late": 2791.002,
+       "slot_gpu": 135.168,
+       "gate_wait": -2891.002,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 412,
+       "resp": 2497.85,
+       "gate_late": 2496.474,
+       "start_late": 2396.474,
+       "slot_gpu": 101.376,
+       "gate_wait": -2496.474,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 413,
+       "resp": 2197.53,
+       "gate_late": 2180.794,
+       "start_late": 2080.794,
+       "slot_gpu": 116.736,
+       "gate_wait": -2180.794,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 414,
+       "resp": 1794.81,
+       "gate_late": 1780.122,
+       "start_late": 1680.122,
+       "slot_gpu": 114.688,
+       "gate_wait": -1780.122,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 415,
+       "resp": 1410.522,
+       "gate_late": 1382.522,
+       "start_late": 1282.522,
+       "slot_gpu": 128.0,
+       "gate_wait": -1382.522,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 416,
+       "resp": 1004.73,
+       "gate_late": 981.85,
+       "start_late": 881.85,
+       "slot_gpu": 122.88,
+       "gate_wait": -981.85,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 417,
+       "resp": 607.13,
+       "gate_late": 580.154,
+       "start_late": 480.154,
+       "slot_gpu": 126.976,
+       "gate_wait": -580.154,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 775,
+       "resp": 1079.514,
+       "gate_late": 1073.018,
+       "start_late": 973.018,
+       "slot_gpu": 106.496,
+       "gate_wait": -1073.018,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 776,
+       "resp": 705.466,
+       "gate_late": 707.162,
+       "start_late": 607.162,
+       "slot_gpu": 98.304,
+       "gate_wait": -707.162,
+       "mode": 1,
+       "old_flag": 0
+      },
+      {
+       "slot": 777,
+       "resp": 696.986,
+       "gate_late": 638.266,
+       "start_late": 538.266,
+       "slot_gpu": 158.72,
+       "gate_wait": -638.266,
+       "mode": 1,
+       "old_flag": 0
+      },
+      {
+       "slot": 1991,
+       "resp": 2044.122,
+       "gate_late": 2045.818,
+       "start_late": 1945.818,
+       "slot_gpu": 98.304,
+       "gate_wait": -2045.818,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1994,
+       "resp": 890.234,
+       "gate_late": 870.426,
+       "start_late": 770.426,
+       "slot_gpu": 119.808,
+       "gate_wait": -870.426,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1995,
+       "resp": 502.874,
+       "gate_late": 468.73,
+       "start_late": 368.73,
+       "slot_gpu": 134.144,
+       "gate_wait": -468.73,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2258,
+       "resp": 1538.17,
+       "gate_late": 1548.058,
+       "start_late": 1448.058,
+       "slot_gpu": 90.112,
+       "gate_wait": -1548.058,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2259,
+       "resp": 5023.578,
+       "gate_late": 5025.274,
+       "start_late": 4925.274,
+       "slot_gpu": 98.304,
+       "gate_wait": -5025.274,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2261,
+       "resp": 1491.226,
+       "gate_late": 1483.706,
+       "start_late": 1383.706,
+       "slot_gpu": 107.52,
+       "gate_wait": -1483.706,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2262,
+       "resp": 3827.706,
+       "gate_late": 3836.57,
+       "start_late": 3736.57,
+       "slot_gpu": 91.136,
+       "gate_wait": -3836.57,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2263,
+       "resp": 3622.618,
+       "gate_late": 3533.178,
+       "start_late": 3433.178,
+       "slot_gpu": 189.44,
+       "gate_wait": -3533.178,
+       "mode": 1,
+       "old_flag": 0
+      },
+      {
+       "slot": 2264,
+       "resp": 3232.186,
+       "gate_late": 3222.618,
+       "start_late": 3122.618,
+       "slot_gpu": 109.568,
+       "gate_wait": -3222.618,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2265,
+       "resp": 3052.698,
+       "gate_late": 2918.202,
+       "start_late": 2818.202,
+       "slot_gpu": 234.496,
+       "gate_wait": -2918.202,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2266,
+       "resp": 2646.906,
+       "gate_late": 2639.386,
+       "start_late": 2539.386,
+       "slot_gpu": 107.52,
+       "gate_wait": -2639.386,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2267,
+       "resp": 2300.506,
+       "gate_late": 2289.914,
+       "start_late": 2189.914,
+       "slot_gpu": 110.592,
+       "gate_wait": -2289.914,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2268,
+       "resp": 1878.33,
+       "gate_late": 1887.194,
+       "start_late": 1787.194,
+       "slot_gpu": 91.136,
+       "gate_wait": -1887.194,
+       "mode": 1,
+       "old_flag": 0
+      },
+      {
+       "slot": 2269,
+       "resp": 1612.826,
+       "gate_late": 1599.162,
+       "start_late": 1499.162,
+       "slot_gpu": 113.664,
+       "gate_wait": -1599.162,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2270,
+       "resp": 1206.01,
+       "gate_late": 1198.49,
+       "start_late": 1098.49,
+       "slot_gpu": 107.52,
+       "gate_wait": -1198.49,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2271,
+       "resp": 808.41,
+       "gate_late": 796.794,
+       "start_late": 696.794,
+       "slot_gpu": 111.616,
+       "gate_wait": -796.794,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3270,
+       "resp": 5429.754,
+       "gate_late": 5426.33,
+       "start_late": 5326.33,
+       "slot_gpu": 103.424,
+       "gate_wait": -5426.33,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3273,
+       "resp": 4653.722,
+       "gate_late": 4219.194,
+       "start_late": 4119.194,
+       "slot_gpu": 534.528,
+       "gate_wait": -4219.194,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3274,
+       "resp": 4244.858,
+       "gate_late": 4227.098,
+       "start_late": 4127.098,
+       "slot_gpu": 117.76,
+       "gate_wait": -4227.098,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3275,
+       "resp": 3890.266,
+       "gate_late": 3875.578,
+       "start_late": 3775.578,
+       "slot_gpu": 114.688,
+       "gate_wait": -3875.578,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3276,
+       "resp": 3474.234,
+       "gate_late": 3470.81,
+       "start_late": 3370.81,
+       "slot_gpu": 103.424,
+       "gate_wait": -3470.81,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3277,
+       "resp": 3344.922,
+       "gate_late": 3288.25,
+       "start_late": 3188.25,
+       "slot_gpu": 156.672,
+       "gate_wait": -3288.25,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3278,
+       "resp": 2966.778,
+       "gate_late": 2849.69,
+       "start_late": 2749.69,
+       "slot_gpu": 217.088,
+       "gate_wait": -2849.69,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3279,
+       "resp": 2775.002,
+       "gate_late": 2763.386,
+       "start_late": 2663.386,
+       "slot_gpu": 111.616,
+       "gate_wait": -2763.386,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3280,
+       "resp": 2408.122,
+       "gate_late": 2359.642,
+       "start_late": 2259.642,
+       "slot_gpu": 148.48,
+       "gate_wait": -2359.642,
+       "mode": 1,
+       "old_flag": 1
+      }
+     ],
+     "loop_gap_us": {
+      "p50": 249.636,
+      "p99": 333.32130000000006,
+      "p99.9": 693.4677680000011,
+      "min": 17.844,
+      "max": 2151.566,
+      "mean": 244.80912359999996,
+      "n": 5000
+     },
+     "loop_gap_top": [
+      {
+       "slot": 773,
+       "gap_us": 2151.566
+      },
+      {
+       "slot": 1645,
+       "gap_us": 953.605
+      },
+      {
+       "slot": 4049,
+       "gap_us": 952.709
+      },
+      {
+       "slot": 402,
+       "gap_us": 730.37
+      },
+      {
+       "slot": 406,
+       "gap_us": 699.23
+      },
+      {
+       "slot": 760,
+       "gap_us": 693.462
+      },
+      {
+       "slot": 408,
+       "gap_us": 650.917
+      },
+      {
+       "slot": 3263,
+       "gap_us": 500.647
+      },
+      {
+       "slot": 763,
+       "gap_us": 478.91
+      },
+      {
+       "slot": 777,
+       "gap_us": 451.158
+      }
+     ],
+     "slow_slots": 4,
+     "slow_slot_detail": [
+      {
+       "slot": 2265,
+       "slot_gpu": 234.496,
+       "resp": 3052.698,
+       "mode": 1,
+       "old_flag": 1,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn"
+       ]
+      },
+      {
+       "slot": 3273,
+       "slot_gpu": 534.528,
+       "resp": 4653.722,
+       "mode": 1,
+       "old_flag": 1,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 3281,
+       "slot_gpu": 540.672,
+       "resp": 2489.754,
+       "mode": 1,
+       "old_flag": 1,
+       "mem_bound": [],
+       "ai_units": [
+        "act",
+        "down",
+        "resnorm",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 4199,
+       "slot_gpu": 292.864,
+       "resp": 293.082,
+       "mode": 1,
+       "old_flag": 1,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope"
+       ]
+      }
+     ],
+     "mem_bound_alongside_share": {
+      "slow": 0.0,
+      "all": 0.0684
+     },
+     "seconds": 2.500731812,
+     "pass_equiv": 15.864729356973587,
+     "passes_per_s": 6.344034686504634,
+     "escalated_slots": 0,
+     "whole_stop_slots": 5000,
+     "rejoins": 0,
+     "mem_bound_holds": 0,
+     "mem_bound_forced_whole": 0,
+     "modes": {
+      "1": 5000
+     },
+     "slot": {
+      "slot_kind": "cuphy_pusch",
+      "pipelines": 3,
+      "slots_checked": 5000,
+      "crc_fail": 0,
+      "byte_fail": 0
+     },
+     "tokens_per_s": 12992.58303796149,
+     "frac_of_cublas_alone": 0.26968264716531504
+    }
+   ],
+   "alone_passes_per_s": {
+    "torch": 23.524074511979077,
+    "whole": 21.19201381841367,
+    "partial": 21.15671620886946
+   }
+  },
+  {
+   "B": 4,
+   "S": 2048,
+   "tokens_per_pass": 8192,
+   "runs": [
+    {
+     "cond": "none",
+     "period_us": 1000.0,
+     "n": 5000,
+     "lead_us": 100.0,
+     "release": "gpu_timed",
+     "response_us": {
+      "p50": 1759.3139999999999,
+      "p99": 10042.380240000013,
+      "p99.9": 11783.477328000072,
+      "min": 94.546,
+      "max": 12909.074,
+      "mean": 2249.5669536,
+      "n": 5000
+     },
+     "miss_at_T": 3707,
+     "gate_late_us": {
+      "p50": 0.882,
+      "p99": 8273.178960000007,
+      "p99.9": 9943.279056000027,
+      "min": 0.05,
+      "max": 11666.93,
+      "mean": 807.50344,
+      "n": 5000
+     },
+     "start_late_us": {
+      "p50": 0.786,
+      "p99": 8173.178960000006,
+      "p99.9": 9843.279056000027,
+      "min": 0.018,
+      "max": 11566.93,
+      "mean": 768.9379104000001,
+      "n": 5000
+     },
+     "slot_gpu_us": {
+      "p50": 1326.08,
+      "p99": 4193.3312000000005,
+      "p99.9": 5264.384,
+      "min": 94.208,
+      "max": 5340.16,
+      "mean": 1480.6290432,
+      "n": 5000
+     },
+     "gate_wait_us": {
+      "p50": 441.422,
+      "p99": 2535.1845600000015,
+      "p99.9": 2627.023536,
+      "min": -11666.93,
+      "max": 4384.014,
+      "mean": -31.507843199999986,
+      "n": 5000
+     },
+     "clock_offset_change_us": -27.922,
+     "enqueue_host_us": {
+      "p50": 9.7895,
+      "p99": 25.691420000000054,
+      "p99.9": 49.7549160000006,
+      "min": 6.3,
+      "max": 585.605,
+      "mean": 11.344629600000001,
+      "n": 5000
+     },
+     "post_slot_host_us": {
+      "p50": 10.343,
+      "p99": 44.132480000000164,
+      "p99.9": 82.55020100000004,
+      "min": 6.194,
+      "max": 105.68,
+      "mean": 13.438553599999999,
+      "n": 5000
+     },
+     "misses": [
+      {
+       "slot": 0,
+       "resp": 2226.386,
+       "gate_late": 0.882,
+       "start_late": 0.21,
+       "slot_gpu": 2226.176,
+       "gate_wait": 2584.718,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 1,
+       "resp": 1309.33,
+       "gate_late": 0.306,
+       "start_late": 0.658,
+       "slot_gpu": 1308.672,
+       "gate_wait": 3482.318,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 5,
+       "resp": 1774.994,
+       "gate_late": 0.05,
+       "start_late": 0.402,
+       "slot_gpu": 1774.592,
+       "gate_wait": 2112.462,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 6,
+       "resp": 2611.026,
+       "gate_late": 0.498,
+       "start_late": 0.85,
+       "slot_gpu": 2610.176,
+       "gate_wait": 2306.574,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 7,
+       "resp": 1631.506,
+       "gate_late": 0.946,
+       "start_late": 0.274,
+       "slot_gpu": 1631.232,
+       "gate_wait": 1984.59,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 10,
+       "resp": 2031.186,
+       "gate_late": 0.242,
+       "start_late": 0.594,
+       "slot_gpu": 2030.592,
+       "gate_wait": 885.518,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 11,
+       "resp": 1754.13,
+       "gate_late": 0.69,
+       "start_late": 0.018,
+       "slot_gpu": 1754.112,
+       "gate_wait": 1704.27,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 12,
+       "resp": 1134.034,
+       "gate_late": 0.114,
+       "start_late": 0.466,
+       "slot_gpu": 1133.568,
+       "gate_wait": 2125.71,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 13,
+       "resp": 2300.818,
+       "gate_late": 0.562,
+       "start_late": 0.914,
+       "slot_gpu": 2299.904,
+       "gate_wait": 434.638,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 14,
+       "resp": 1573.202,
+       "gate_late": 1.01,
+       "start_late": 0.338,
+       "slot_gpu": 1572.864,
+       "gate_wait": 811.022,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 16,
+       "resp": 2538.706,
+       "gate_late": 0.882,
+       "start_late": 0.21,
+       "slot_gpu": 2538.496,
+       "gate_wait": 326.798,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 17,
+       "resp": 1559.186,
+       "gate_late": 0.306,
+       "start_late": 0.658,
+       "slot_gpu": 1558.528,
+       "gate_wait": 1174.222,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 18,
+       "resp": 1381.458,
+       "gate_late": 0.754,
+       "start_late": 0.082,
+       "slot_gpu": 1381.376,
+       "gate_wait": 2077.966,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 22,
+       "resp": 1505.106,
+       "gate_late": 0.498,
+       "start_late": 0.85,
+       "slot_gpu": 1504.256,
+       "gate_wait": 1803.79,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 23,
+       "resp": 1132.818,
+       "gate_late": 0.946,
+       "start_late": 0.274,
+       "slot_gpu": 1132.544,
+       "gate_wait": 2031.694,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 25,
+       "resp": 1578.13,
+       "gate_late": 0.818,
+       "start_late": 0.146,
+       "slot_gpu": 1577.984,
+       "gate_wait": 861.39,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 28,
+       "resp": 1517.01,
+       "gate_late": 0.114,
+       "start_late": 0.466,
+       "slot_gpu": 1516.544,
+       "gate_wait": 1159.054,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 29,
+       "resp": 1150.866,
+       "gate_late": 0.562,
+       "start_late": 0.914,
+       "slot_gpu": 1149.952,
+       "gate_wait": 2056.654,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 31,
+       "resp": 1509.138,
+       "gate_late": 0.434,
+       "start_late": 0.786,
+       "slot_gpu": 1508.352,
+       "gate_wait": 845.39,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 34,
+       "resp": 2746.45,
+       "gate_late": 0.754,
+       "start_late": 0.082,
+       "slot_gpu": 2746.368,
+       "gate_wait": 1065.23,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 35,
+       "resp": 3933.714,
+       "gate_late": 0.178,
+       "start_late": 0.53,
+       "slot_gpu": 3933.184,
+       "gate_wait": 1806.158,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 36,
+       "resp": 2932.69,
+       "gate_late": 0.626,
+       "start_late": 0.978,
+       "slot_gpu": 2931.712,
+       "gate_wait": 2106.766,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 37,
+       "resp": 2645.394,
+       "gate_late": 1599.538,
+       "start_late": 1499.538,
+       "slot_gpu": 1145.856,
+       "gate_wait": -1599.538,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 38,
+       "resp": 1725.266,
+       "gate_late": 1446.386,
+       "start_late": 1346.386,
+       "slot_gpu": 378.88,
+       "gate_wait": -1446.386,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 40,
+       "resp": 2553.554,
+       "gate_late": 0.37,
+       "start_late": 0.722,
+       "slot_gpu": 2552.832,
+       "gate_wait": 113.294,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 41,
+       "resp": 1577.106,
+       "gate_late": 0.818,
+       "start_late": 0.146,
+       "slot_gpu": 1576.96,
+       "gate_wait": 1014.99,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 42,
+       "resp": 1406.546,
+       "gate_late": 0.242,
+       "start_late": 0.594,
+       "slot_gpu": 1405.952,
+       "gate_wait": 1900.302,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 43,
+       "resp": 1306.642,
+       "gate_late": 0.69,
+       "start_late": 0.018,
+       "slot_gpu": 1306.624,
+       "gate_wait": 32.078,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 46,
+       "resp": 2760.018,
+       "gate_late": 1.01,
+       "start_late": 0.338,
+       "slot_gpu": 2759.68,
+       "gate_wait": 1152.014,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 47,
+       "resp": 2415.378,
+       "gate_late": 0.434,
+       "start_late": 0.786,
+       "slot_gpu": 2414.592,
+       "gate_wait": 1844.814,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 48,
+       "resp": 1420.498,
+       "gate_late": 0.882,
+       "start_late": 0.21,
+       "slot_gpu": 1420.288,
+       "gate_wait": 2021.518,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 49,
+       "resp": 1767.058,
+       "gate_late": 272.69,
+       "start_late": 172.69,
+       "slot_gpu": 1594.368,
+       "gate_wait": -272.69,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 50,
+       "resp": 1977.426,
+       "gate_late": 1255.154,
+       "start_late": 1155.154,
+       "slot_gpu": 822.272,
+       "gate_wait": -1255.154,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 51,
+       "resp": 3639.826,
+       "gate_late": 255.154,
+       "start_late": 155.154,
+       "slot_gpu": 3484.672,
+       "gate_wait": -255.154,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 52,
+       "resp": 3361.746,
+       "gate_late": 0.626,
+       "start_late": 0.978,
+       "slot_gpu": 3360.768,
+       "gate_wait": 322.958,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 53,
+       "resp": 3796.37,
+       "gate_late": 1739.826,
+       "start_late": 1639.826,
+       "slot_gpu": 2156.544,
+       "gate_wait": -1739.826,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 54,
+       "resp": 2804.562,
+       "gate_late": 1104.37,
+       "start_late": 1004.37,
+       "slot_gpu": 1800.192,
+       "gate_wait": -1104.37,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 55,
+       "resp": 1960.21,
+       "gate_late": 1931.186,
+       "start_late": 1831.186,
+       "slot_gpu": 129.024,
+       "gate_wait": -1931.186,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 56,
+       "resp": 1091.282,
+       "gate_late": 1045.874,
+       "start_late": 945.874,
+       "slot_gpu": 145.408,
+       "gate_wait": -1045.874,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 58,
+       "resp": 2078.29,
+       "gate_late": 0.242,
+       "start_late": 0.594,
+       "slot_gpu": 2077.696,
+       "gate_wait": 758.542,
+       "mode": 0,
+       "old_flag": 0
+      }
+     ],
+     "loop_gap_us": {
+      "p50": 26.0785,
+      "p99": 274.27402000000006,
+      "p99.9": 601.2944840000036,
+      "min": 11.058,
+      "max": 5044.993,
+      "mean": 58.79183859999999,
+      "n": 5000
+     },
+     "loop_gap_top": [
+      {
+       "slot": 1692,
+       "gap_us": 5044.993
+      },
+      {
+       "slot": 945,
+       "gap_us": 2475.948
+      },
+      {
+       "slot": 1917,
+       "gap_us": 805.749
+      },
+      {
+       "slot": 3651,
+       "gap_us": 741.978
+      },
+      {
+       "slot": 522,
+       "gap_us": 618.761
+      },
+      {
+       "slot": 550,
+       "gap_us": 601.277
+      },
+      {
+       "slot": 625,
+       "gap_us": 509.823
+      },
+      {
+       "slot": 1274,
+       "gap_us": 498.158
+      },
+      {
+       "slot": 4842,
+       "gap_us": 496.265
+      },
+      {
+       "slot": 4328,
+       "gap_us": 495.879
+      }
+     ],
+     "slow_slots": 616,
+     "slow_slot_detail": [
+      {
+       "slot": 34,
+       "slot_gpu": 2746.368,
+       "resp": 2746.45,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up"
+       ]
+      },
+      {
+       "slot": 35,
+       "slot_gpu": 3933.184,
+       "resp": 3933.714,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 36,
+       "slot_gpu": 2931.712,
+       "resp": 2932.69,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 46,
+       "slot_gpu": 2759.68,
+       "resp": 2760.018,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 51,
+       "slot_gpu": 3484.672,
+       "resp": 3639.826,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 52,
+       "slot_gpu": 3360.768,
+       "resp": 3361.746,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 59,
+       "slot_gpu": 2785.28,
+       "resp": 2785.298,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 80,
+       "slot_gpu": 2696.192,
+       "resp": 2696.402,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 97,
+       "slot_gpu": 4002.816,
+       "resp": 4003.474,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 98,
+       "slot_gpu": 3004.416,
+       "resp": 3004.498,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 142,
+       "slot_gpu": 2908.16,
+       "resp": 2908.498,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 154,
+       "slot_gpu": 2998.272,
+       "resp": 2998.866,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 166,
+       "slot_gpu": 3888.128,
+       "resp": 3888.978,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 167,
+       "slot_gpu": 2887.68,
+       "resp": 2887.954,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 190,
+       "slot_gpu": 2756.608,
+       "resp": 2756.946,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 240,
+       "slot_gpu": 2778.112,
+       "resp": 2778.322,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 289,
+       "slot_gpu": 2771.968,
+       "resp": 2772.626,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn"
+       ]
+      },
+      {
+       "slot": 290,
+       "slot_gpu": 2703.36,
+       "resp": 2703.442,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 302,
+       "slot_gpu": 2755.584,
+       "resp": 2755.922,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 336,
+       "slot_gpu": 3355.648,
+       "resp": 3355.858,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 341,
+       "slot_gpu": 2942.976,
+       "resp": 2943.378,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 346,
+       "slot_gpu": 3619.84,
+       "resp": 3620.434,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up"
+       ]
+      },
+      {
+       "slot": 366,
+       "slot_gpu": 2991.104,
+       "resp": 2991.442,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 371,
+       "slot_gpu": 3685.376,
+       "resp": 3685.906,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up"
+       ]
+      },
+      {
+       "slot": 386,
+       "slot_gpu": 3521.536,
+       "resp": 3521.618,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 436,
+       "slot_gpu": 2933.76,
+       "resp": 2934.738,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn"
+       ]
+      },
+      {
+       "slot": 453,
+       "slot_gpu": 2949.12,
+       "resp": 2949.522,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 460,
+       "slot_gpu": 2678.784,
+       "resp": 2679.25,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 461,
+       "slot_gpu": 3165.184,
+       "resp": 3166.098,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 480,
+       "slot_gpu": 2957.312,
+       "resp": 2957.522,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 486,
+       "slot_gpu": 3329.024,
+       "resp": 3329.874,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part"
+       ],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "lm_head_part"
+       ]
+      },
+      {
+       "slot": 504,
+       "slot_gpu": 2774.016,
+       "resp": 2774.738,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up"
+       ]
+      },
+      {
+       "slot": 505,
+       "slot_gpu": 3979.264,
+       "resp": 3979.41,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 506,
+       "slot_gpu": 2984.96,
+       "resp": 2985.554,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 517,
+       "slot_gpu": 2712.576,
+       "resp": 2712.978,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 536,
+       "slot_gpu": 2981.888,
+       "resp": 2982.61,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 541,
+       "slot_gpu": 3290.112,
+       "resp": 3487.634,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 550,
+       "slot_gpu": 2728.96,
+       "resp": 3735.378,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 555,
+       "slot_gpu": 4436.992,
+       "resp": 4437.01,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 558,
+       "slot_gpu": 3398.656,
+       "resp": 5673.298,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      }
+     ],
+     "mem_bound_alongside_share": {
+      "slow": 0.03896103896103896,
+      "all": 0.0466
+     },
+     "seconds": 5.001993442,
+     "pass_equiv": 28.07231948367865,
+     "passes_per_s": 5.6122263671849595,
+     "escalated_slots": 0,
+     "whole_stop_slots": 0,
+     "rejoins": 0,
+     "mem_bound_holds": 0,
+     "mem_bound_forced_whole": 0,
+     "modes": {
+      "0": 5000
+     },
+     "slot": {
+      "slot_kind": "cuphy_pusch",
+      "pipelines": 3,
+      "slots_checked": 5000,
+      "crc_fail": 0,
+      "byte_fail": 0
+     },
+     "tokens_per_s": 45975.35839997919,
+     "frac_of_cublas_alone": 1.0022083790135656
+    },
+    {
+     "cond": "whole",
+     "period_us": 1000.0,
+     "n": 5000,
+     "lead_us": 100.0,
+     "release": "gpu_timed",
+     "response_us": {
+      "p50": 109.831,
+      "p99": 152.90556000000004,
+      "p99.9": 2514.408984000007,
+      "min": 100.423,
+      "max": 3819.655,
+      "mean": 118.10660960000001,
+      "n": 5000
+     },
+     "miss_at_T": 14,
+     "gate_late_us": {
+      "p50": 0.551,
+      "p99": 0.999,
+      "p99.9": 2449.843992000003,
+      "min": 0.039,
+      "max": 3688.231,
+      "mean": 7.367,
+      "n": 5000
+     },
+     "start_late_us": {
+      "p50": 0.519,
+      "p99": 0.967,
+      "p99.9": 2349.843992000003,
+      "min": 0.007,
+      "max": 3588.231,
+      "mean": 6.8787056,
+      "n": 5000
+     },
+     "slot_gpu_us": {
+      "p50": 109.568,
+      "p99": 149.504,
+      "p99.9": 208.90521600000187,
+      "min": 94.208,
+      "max": 279.552,
+      "mean": 111.22790400000001,
+      "n": 5000
+     },
+     "gate_wait_us": {
+      "p50": 2248.409,
+      "p99": 2349.33764,
+      "p99.9": 2365.786024,
+      "min": -3688.231,
+      "max": 4531.929,
+      "mean": 2223.6895888,
+      "n": 5000
+     },
+     "clock_offset_change_us": -29.859,
+     "enqueue_host_us": {
+      "p50": 15.699,
+      "p99": 20.746790000000015,
+      "p99.9": 33.67308700000103,
+      "min": 9.244,
+      "max": 255.727,
+      "mean": 15.829654399999999,
+      "n": 5000
+     },
+     "post_slot_host_us": {
+      "p50": 349.6575,
+      "p99": 398.48076000000003,
+      "p99.9": 542.3146970000016,
+      "min": 13.94,
+      "max": 891.093,
+      "mean": 341.8135288,
+      "n": 5000
+     },
+     "misses": [
+      {
+       "slot": 625,
+       "resp": 2643.143,
+       "gate_late": 2648.935,
+       "start_late": 2548.935,
+       "slot_gpu": 94.208,
+       "gate_wait": -2648.935,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 626,
+       "resp": 2548.359,
+       "gate_late": 2400.551,
+       "start_late": 2300.551,
+       "slot_gpu": 247.808,
+       "gate_wait": -2400.551,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 990,
+       "resp": 2807.687,
+       "gate_late": 2807.335,
+       "start_late": 2707.335,
+       "slot_gpu": 100.352,
+       "gate_wait": -2807.335,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 991,
+       "resp": 1571.143,
+       "gate_late": 1546.215,
+       "start_late": 1446.215,
+       "slot_gpu": 124.928,
+       "gate_wait": -1546.215,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1434,
+       "resp": 3819.655,
+       "gate_late": 3688.231,
+       "start_late": 3588.231,
+       "slot_gpu": 231.424,
+       "gate_wait": -3688.231,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1435,
+       "resp": 2929.223,
+       "gate_late": 2904.295,
+       "start_late": 2804.295,
+       "slot_gpu": 124.928,
+       "gate_wait": -2904.295,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1436,
+       "resp": 1848.327,
+       "gate_late": 1803.943,
+       "start_late": 1703.943,
+       "slot_gpu": 144.384,
+       "gate_wait": -1803.943,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1437,
+       "resp": 1139.143,
+       "gate_late": 1112.167,
+       "start_late": 1012.167,
+       "slot_gpu": 126.976,
+       "gate_wait": -1112.167,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1789,
+       "resp": 2514.375,
+       "gate_late": 2462.823,
+       "start_late": 2362.823,
+       "slot_gpu": 151.552,
+       "gate_wait": -2462.823,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1790,
+       "resp": 1505.159,
+       "gate_late": 1462.823,
+       "start_late": 1362.823,
+       "slot_gpu": 142.336,
+       "gate_wait": -1462.823,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2224,
+       "resp": 2476.807,
+       "gate_late": 2449.831,
+       "start_late": 2349.831,
+       "slot_gpu": 126.976,
+       "gate_wait": -2449.831,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2225,
+       "resp": 1658.055,
+       "gate_late": 1624.935,
+       "start_late": 1524.935,
+       "slot_gpu": 133.12,
+       "gate_wait": -1624.935,
+       "mode": 1,
+       "old_flag": 0
+      },
+      {
+       "slot": 3014,
+       "resp": 1884.551,
+       "gate_late": 1877.031,
+       "start_late": 1777.031,
+       "slot_gpu": 107.52,
+       "gate_wait": -1877.031,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 3421,
+       "resp": 2206.151,
+       "gate_late": 2207.847,
+       "start_late": 2107.847,
+       "slot_gpu": 98.304,
+       "gate_wait": -2207.847,
+       "mode": 1,
+       "old_flag": 1
+      }
+     ],
+     "loop_gap_us": {
+      "p50": 366.892,
+      "p99": 419.47646000000003,
+      "p99.9": 768.667508000004,
+      "min": 24.992,
+      "max": 1085.633,
+      "mean": 359.6052078,
+      "n": 5000
+     },
+     "loop_gap_top": [
+      {
+       "slot": 2812,
+       "gap_us": 1085.633
+      },
+      {
+       "slot": 3014,
+       "gap_us": 921.082
+      },
+      {
+       "slot": 2229,
+       "gap_us": 906.935
+      },
+      {
+       "slot": 3013,
+       "gap_us": 854.252
+      },
+      {
+       "slot": 3654,
+       "gap_us": 788.156
+      },
+      {
+       "slot": 2814,
+       "gap_us": 768.648
+      },
+      {
+       "slot": 2227,
+       "gap_us": 742.56
+      },
+      {
+       "slot": 1065,
+       "gap_us": 662.43
+      },
+      {
+       "slot": 3010,
+       "gap_us": 646.037
+      },
+      {
+       "slot": 3513,
+       "gap_us": 586.236
+      }
+     ],
+     "slow_slots": 4,
+     "slow_slot_detail": [
+      {
+       "slot": 626,
+       "slot_gpu": 247.808,
+       "resp": 2548.359,
+       "mode": 1,
+       "old_flag": 1,
+       "mem_bound": [],
+       "ai_units": [
+        "gate_up",
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 993,
+       "slot_gpu": 244.736,
+       "resp": 377.031,
+       "mode": 1,
+       "old_flag": 1,
+       "mem_bound": [],
+       "ai_units": [
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 1434,
+       "slot_gpu": 231.424,
+       "resp": 3819.655,
+       "mode": 1,
+       "old_flag": 1,
+       "mem_bound": [],
+       "ai_units": [
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up",
+        "act"
+       ]
+      },
+      {
+       "slot": 2426,
+       "slot_gpu": 279.552,
+       "resp": 279.687,
+       "mode": 1,
+       "old_flag": 1,
+       "mem_bound": [],
+       "ai_units": [
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up"
+       ]
+      }
+     ],
+     "mem_bound_alongside_share": {
+      "slow": 0.0,
+      "all": 0.0444
+     },
+     "seconds": 5.003933314,
+     "pass_equiv": 20.15790280101619,
+     "passes_per_s": 4.028411558686929,
+     "escalated_slots": 0,
+     "whole_stop_slots": 5000,
+     "rejoins": 0,
+     "mem_bound_holds": 0,
+     "mem_bound_forced_whole": 0,
+     "modes": {
+      "1": 5000
+     },
+     "slot": {
+      "slot_kind": "cuphy_pusch",
+      "pipelines": 3,
+      "slots_checked": 5000,
+      "crc_fail": 0,
+      "byte_fail": 0
+     },
+     "tokens_per_s": 33000.74748876332,
+     "frac_of_cublas_alone": 0.7193772228856504
+    },
+    {
+     "cond": "none",
+     "period_us": 500.0,
+     "n": 5000,
+     "lead_us": 100.0,
+     "release": "gpu_timed",
+     "response_us": {
+      "p50": 19570.792999999998,
+      "p99": 429839.7507600001,
+      "p99.9": 438941.4336720001,
+      "min": 110.249,
+      "max": 440609.545,
+      "mean": 135543.48509600002,
+      "n": 5000
+     },
+     "miss_at_T": 4908,
+     "gate_late_us": {
+      "p50": 18722.297,
+      "p99": 428997.2717200001,
+      "p99.9": 437923.86880800006,
+      "min": 0.009,
+      "max": 439648.841,
+      "mean": 134600.46245279998,
+      "n": 5000
+     },
+     "start_late_us": {
+      "p50": 18622.297,
+      "p99": 428897.2717200001,
+      "p99.9": 437823.86880800006,
+      "min": 0.009,
+      "max": 439548.841,
+      "mean": 134504.891048,
+      "n": 5000
+     },
+     "slot_gpu_us": {
+      "p50": 154.624,
+      "p99": 4982.876160000002,
+      "p99.9": 5325.856768000006,
+      "min": 95.232,
+      "max": 6599.68,
+      "mean": 1038.5940480000002,
+      "n": 5000
+     },
+     "gate_wait_us": {
+      "p50": -18722.297,
+      "p99": 928.1257200000023,
+      "p99.9": 1130.359768,
+      "min": -439648.841,
+      "max": 3446.903,
+      "mean": -134574.0479632,
+      "n": 5000
+     },
+     "clock_offset_change_us": -18.288,
+     "enqueue_host_us": {
+      "p50": 8.4855,
+      "p99": 22.283570000000033,
+      "p99.9": 43.038322000000065,
+      "min": 6.171,
+      "max": 52.919,
+      "mean": 9.619852,
+      "n": 5000
+     },
+     "post_slot_host_us": {
+      "p50": 8.194500000000001,
+      "p99": 34.56350000000003,
+      "p99.9": 85.4134220000005,
+      "min": 6.243,
+      "max": 99.634,
+      "mean": 10.8550544,
+      "n": 5000
+     },
+     "misses": [
+      {
+       "slot": 0,
+       "resp": 1391.401,
+       "gate_late": 0.457,
+       "start_late": 0.809,
+       "slot_gpu": 1390.592,
+       "gate_wait": 2648.631,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 1,
+       "resp": 1637.897,
+       "gate_late": 0.169,
+       "start_late": 0.521,
+       "slot_gpu": 1637.376,
+       "gate_wait": 3063.639,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 2,
+       "resp": 1165.545,
+       "gate_late": 0.905,
+       "start_late": 0.233,
+       "slot_gpu": 1165.312,
+       "gate_wait": 3446.903,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 3,
+       "resp": 2433.993,
+       "gate_late": 447.081,
+       "start_late": 347.081,
+       "slot_gpu": 2086.912,
+       "gate_wait": -447.081,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 4,
+       "resp": 2005.673,
+       "gate_late": 1442.121,
+       "start_late": 1342.121,
+       "slot_gpu": 663.552,
+       "gate_wait": -1442.121,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 5,
+       "resp": 3187.081,
+       "gate_late": 1151.017,
+       "start_late": 1051.017,
+       "slot_gpu": 2136.064,
+       "gate_wait": -1151.017,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 6,
+       "resp": 2804.841,
+       "gate_late": 2338.569,
+       "start_late": 2238.569,
+       "slot_gpu": 566.272,
+       "gate_wait": -2338.569,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 7,
+       "resp": 2313.033,
+       "gate_late": 2287.081,
+       "start_late": 2187.081,
+       "slot_gpu": 125.952,
+       "gate_wait": -2287.081,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 8,
+       "resp": 1955.369,
+       "gate_late": 1934.537,
+       "start_late": 1834.537,
+       "slot_gpu": 120.832,
+       "gate_wait": -1934.537,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 9,
+       "resp": 1601.801,
+       "gate_late": 1558.441,
+       "start_late": 1458.441,
+       "slot_gpu": 143.36,
+       "gate_wait": -1558.441,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 10,
+       "resp": 1189.865,
+       "gate_late": 1157.769,
+       "start_late": 1057.769,
+       "slot_gpu": 132.096,
+       "gate_wait": -1157.769,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 11,
+       "resp": 798.409,
+       "gate_late": 756.073,
+       "start_late": 656.073,
+       "slot_gpu": 142.336,
+       "gate_wait": -756.073,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 14,
+       "resp": 1603.433,
+       "gate_late": 0.521,
+       "start_late": 0.873,
+       "slot_gpu": 1602.56,
+       "gate_wait": 445.943,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 15,
+       "resp": 1169.993,
+       "gate_late": 0.233,
+       "start_late": 0.585,
+       "slot_gpu": 1169.408,
+       "gate_wait": 835.351,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 16,
+       "resp": 4392.233,
+       "gate_late": 0.969,
+       "start_late": 0.297,
+       "slot_gpu": 4391.936,
+       "gate_wait": 1002.551,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 17,
+       "resp": 4353.033,
+       "gate_late": 1950.377,
+       "start_late": 1850.377,
+       "slot_gpu": 2502.656,
+       "gate_wait": -1950.377,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 18,
+       "resp": 3859.177,
+       "gate_late": 1618.313,
+       "start_late": 1518.313,
+       "slot_gpu": 2340.864,
+       "gate_wait": -1618.313,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 19,
+       "resp": 3443.145,
+       "gate_late": 3428.457,
+       "start_late": 3328.457,
+       "slot_gpu": 114.688,
+       "gate_wait": -3428.457,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 20,
+       "resp": 3148.969,
+       "gate_late": 3105.609,
+       "start_late": 3005.609,
+       "slot_gpu": 143.36,
+       "gate_wait": -3105.609,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 21,
+       "resp": 3090.313,
+       "gate_late": 2698.793,
+       "start_late": 2598.793,
+       "slot_gpu": 491.52,
+       "gate_wait": -2698.793,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 22,
+       "resp": 2896.489,
+       "gate_late": 2297.097,
+       "start_late": 2197.097,
+       "slot_gpu": 699.392,
+       "gate_wait": -2297.097,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 23,
+       "resp": 7133.513,
+       "gate_late": 2454.505,
+       "start_late": 2354.505,
+       "slot_gpu": 4779.008,
+       "gate_wait": -2454.505,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 24,
+       "resp": 6791.209,
+       "gate_late": 4700.873,
+       "start_late": 4600.873,
+       "slot_gpu": 2190.336,
+       "gate_wait": -4700.873,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 25,
+       "resp": 6307.593,
+       "gate_late": 4200.873,
+       "start_late": 4100.873,
+       "slot_gpu": 2206.72,
+       "gate_wait": -4200.873,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 26,
+       "resp": 5965.289,
+       "gate_late": 5933.193,
+       "start_late": 5833.193,
+       "slot_gpu": 132.096,
+       "gate_wait": -5933.193,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 27,
+       "resp": 5595.337,
+       "gate_late": 5542.761,
+       "start_late": 5442.761,
+       "slot_gpu": 152.576,
+       "gate_wait": -5542.761,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 28,
+       "resp": 5181.353,
+       "gate_late": 5142.089,
+       "start_late": 5042.089,
+       "slot_gpu": 139.264,
+       "gate_wait": -5142.089,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 29,
+       "resp": 4763.273,
+       "gate_late": 4738.345,
+       "start_late": 4638.345,
+       "slot_gpu": 124.928,
+       "gate_wait": -4738.345,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 30,
+       "resp": 4387.177,
+       "gate_late": 4344.841,
+       "start_late": 4244.841,
+       "slot_gpu": 142.336,
+       "gate_wait": -4344.841,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 31,
+       "resp": 3974.217,
+       "gate_late": 3944.169,
+       "start_late": 3844.169,
+       "slot_gpu": 130.048,
+       "gate_wait": -3944.169,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 32,
+       "resp": 3576.617,
+       "gate_late": 3544.521,
+       "start_late": 3444.521,
+       "slot_gpu": 132.096,
+       "gate_wait": -3544.521,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 33,
+       "resp": 3184.137,
+       "gate_late": 3141.801,
+       "start_late": 3041.801,
+       "slot_gpu": 142.336,
+       "gate_wait": -3141.801,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 34,
+       "resp": 2772.201,
+       "gate_late": 2742.153,
+       "start_late": 2642.153,
+       "slot_gpu": 130.048,
+       "gate_wait": -2742.153,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 35,
+       "resp": 2384.841,
+       "gate_late": 2341.481,
+       "start_late": 2241.481,
+       "slot_gpu": 143.36,
+       "gate_wait": -2341.481,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 36,
+       "resp": 1984.169,
+       "gate_late": 1939.785,
+       "start_late": 1839.785,
+       "slot_gpu": 144.384,
+       "gate_wait": -1939.785,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 37,
+       "resp": 1572.233,
+       "gate_late": 1538.089,
+       "start_late": 1438.089,
+       "slot_gpu": 134.144,
+       "gate_wait": -1538.089,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 38,
+       "resp": 1187.945,
+       "gate_late": 1143.561,
+       "start_late": 1043.561,
+       "slot_gpu": 144.384,
+       "gate_wait": -1143.561,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 39,
+       "resp": 780.105,
+       "gate_late": 741.865,
+       "start_late": 641.865,
+       "slot_gpu": 138.24,
+       "gate_wait": -741.865,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 41,
+       "resp": 849.161,
+       "gate_late": 0.937,
+       "start_late": 0.265,
+       "slot_gpu": 848.896,
+       "gate_wait": 58.455,
+       "mode": 0,
+       "old_flag": 0
+      },
+      {
+       "slot": 42,
+       "resp": 729.065,
+       "gate_late": 0.649,
+       "start_late": 1.001,
+       "slot_gpu": 728.064,
+       "gate_wait": 459.127,
+       "mode": 0,
+       "old_flag": 0
+      }
+     ],
+     "loop_gap_us": {
+      "p50": 18.1235,
+      "p99": 243.51736,
+      "p99.9": 529.9003820000095,
+      "min": 9.137,
+      "max": 1506.371,
+      "mean": 40.3541874,
+      "n": 5000
+     },
+     "loop_gap_top": [
+      {
+       "slot": 1417,
+       "gap_us": 1506.371
+      },
+      {
+       "slot": 3747,
+       "gap_us": 871.667
+      },
+      {
+       "slot": 3552,
+       "gap_us": 796.007
+      },
+      {
+       "slot": 3548,
+       "gap_us": 693.748
+      },
+      {
+       "slot": 2830,
+       "gap_us": 576.236
+      },
+      {
+       "slot": 3832,
+       "gap_us": 529.854
+      },
+      {
+       "slot": 3859,
+       "gap_us": 489.027
+      },
+      {
+       "slot": 4668,
+       "gap_us": 449.973
+      },
+      {
+       "slot": 2840,
+       "gap_us": 442.374
+      },
+      {
+       "slot": 3377,
+       "gap_us": 440.271
+      }
+     ],
+     "slow_slots": 2268,
+     "slow_slot_detail": [
+      {
+       "slot": 0,
+       "slot_gpu": 1390.592,
+       "resp": 1391.401,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up"
+       ]
+      },
+      {
+       "slot": 1,
+       "slot_gpu": 1637.376,
+       "resp": 1637.897,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 2,
+       "slot_gpu": 1165.312,
+       "resp": 1165.545,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 3,
+       "slot_gpu": 2086.912,
+       "resp": 2433.993,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 4,
+       "slot_gpu": 663.552,
+       "resp": 2005.673,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 5,
+       "slot_gpu": 2136.064,
+       "resp": 3187.081,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 6,
+       "slot_gpu": 566.272,
+       "resp": 2804.841,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 14,
+       "slot_gpu": 1602.56,
+       "resp": 1603.433,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv",
+        "rope"
+       ]
+      },
+      {
+       "slot": 15,
+       "slot_gpu": 1169.408,
+       "resp": 1169.993,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 16,
+       "slot_gpu": 4391.936,
+       "resp": 4392.233,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 17,
+       "slot_gpu": 2502.656,
+       "resp": 4353.033,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 18,
+       "slot_gpu": 2340.864,
+       "resp": 3859.177,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 21,
+       "slot_gpu": 491.52,
+       "resp": 3090.313,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 22,
+       "slot_gpu": 699.392,
+       "resp": 2896.489,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 23,
+       "slot_gpu": 4779.008,
+       "resp": 7133.513,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 24,
+       "slot_gpu": 2190.336,
+       "resp": 6791.209,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 25,
+       "slot_gpu": 2206.72,
+       "resp": 6307.593,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 41,
+       "slot_gpu": 848.896,
+       "resp": 849.161,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down",
+        "qkv"
+       ]
+      },
+      {
+       "slot": 42,
+       "slot_gpu": 728.064,
+       "resp": 729.065,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 43,
+       "slot_gpu": 2788.352,
+       "resp": 2789.065,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 44,
+       "slot_gpu": 3057.664,
+       "resp": 3058.089,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 45,
+       "slot_gpu": 2061.312,
+       "resp": 3850.377,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 46,
+       "slot_gpu": 1685.504,
+       "resp": 3371.881,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 50,
+       "slot_gpu": 318.464,
+       "resp": 2020.073,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part",
+        "lm_head_part@push"
+       ],
+       "ai_units": [
+        "resnorm",
+        "lm_head_part",
+        "lm_head_part@push"
+       ]
+      },
+      {
+       "slot": 51,
+       "slot_gpu": 472.064,
+       "resp": 1914.313,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part",
+        "lm_head_part@push"
+       ],
+       "ai_units": [
+        "resnorm",
+        "lm_head_part",
+        "lm_head_part@push"
+       ]
+      },
+      {
+       "slot": 52,
+       "slot_gpu": 519.168,
+       "resp": 1807.529,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part"
+       ],
+       "ai_units": [
+        "resnorm",
+        "lm_head_part"
+       ]
+      },
+      {
+       "slot": 53,
+       "slot_gpu": 535.552,
+       "resp": 1448.841,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part"
+       ],
+       "ai_units": [
+        "resnorm",
+        "lm_head_part"
+       ]
+      },
+      {
+       "slot": 54,
+       "slot_gpu": 380.928,
+       "resp": 1024.617,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part"
+       ],
+       "ai_units": [
+        "resnorm",
+        "lm_head_part"
+       ]
+      },
+      {
+       "slot": 58,
+       "slot_gpu": 491.52,
+       "resp": 492.009,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [
+        "lm_head_part"
+       ],
+       "ai_units": [
+        "lm_head_part",
+        "embed",
+        "norm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 59,
+       "slot_gpu": 1380.352,
+       "resp": 1380.553,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 60,
+       "slot_gpu": 3143.68,
+       "resp": 3144.617,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 61,
+       "slot_gpu": 3980.288,
+       "resp": 3980.937,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 62,
+       "slot_gpu": 2107.392,
+       "resp": 3554.665,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "resnorm",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 64,
+       "slot_gpu": 899.072,
+       "resp": 3609.385,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up",
+        "act"
+       ]
+      },
+      {
+       "slot": 65,
+       "slot_gpu": 1097.728,
+       "resp": 3411.465,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up",
+        "act"
+       ]
+      },
+      {
+       "slot": 66,
+       "slot_gpu": 3240.96,
+       "resp": 5824.745,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up",
+        "act"
+       ]
+      },
+      {
+       "slot": 67,
+       "slot_gpu": 771.072,
+       "resp": 5861.321,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up",
+        "act"
+       ]
+      },
+      {
+       "slot": 68,
+       "slot_gpu": 581.632,
+       "resp": 5367.465,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up",
+        "act"
+       ]
+      },
+      {
+       "slot": 70,
+       "slot_gpu": 1825.792,
+       "resp": 6338.665,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up",
+        "act",
+        "down"
+       ]
+      },
+      {
+       "slot": 71,
+       "slot_gpu": 930.816,
+       "resp": 6340.425,
+       "mode": 0,
+       "old_flag": 0,
+       "mem_bound": [],
+       "ai_units": [
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o",
+        "gate_up"
+       ]
+      }
+     ],
+     "mem_bound_alongside_share": {
+      "slow": 0.04717813051146384,
+      "all": 0.07
+     },
+     "seconds": 2.891368118,
+     "pass_equiv": 15.054177615809559,
+     "passes_per_s": 5.206593211736299,
+     "escalated_slots": 0,
+     "whole_stop_slots": 0,
+     "rejoins": 0,
+     "mem_bound_holds": 0,
+     "mem_bound_forced_whole": 0,
+     "modes": {
+      "0": 5000
+     },
+     "slot": {
+      "slot_kind": "cuphy_pusch",
+      "pipelines": 3,
+      "slots_checked": 5000,
+      "crc_fail": 0,
+      "byte_fail": 0
+     },
+     "tokens_per_s": 42652.411590543765,
+     "frac_of_cublas_alone": 0.9297720728849748
+    },
+    {
+     "cond": "whole",
+     "period_us": 500.0,
+     "n": 5000,
+     "lead_us": 100.0,
+     "release": "gpu_timed",
+     "response_us": {
+      "p50": 121.552,
+      "p99": 166.76896000000002,
+      "p99.9": 3251.98953600004,
+      "min": 93.072,
+      "max": 4673.872,
+      "mean": 135.10190079999998,
+      "n": 5000
+     },
+     "miss_at_T": 33,
+     "gate_late_us": {
+      "p50": 0.528,
+      "p99": 1.008,
+      "p99.9": 3244.46851200004,
+      "min": 0.016,
+      "max": 4675.568,
+      "mean": 14.4083968,
+      "n": 5000
+     },
+     "start_late_us": {
+      "p50": 0.528,
+      "p99": 1.008,
+      "p99.9": 3144.46851200004,
+      "min": 0.016,
+      "max": 4575.568,
+      "mean": 13.648332799999999,
+      "n": 5000
+     },
+     "slot_gpu_us": {
+      "p50": 120.832,
+      "p99": 156.672,
+      "p99.9": 182.29248000000416,
+      "min": 90.112,
+      "max": 318.464,
+      "mean": 121.45356800000002,
+      "n": 5000
+     },
+     "gate_wait_us": {
+      "p50": 844.784,
+      "p99": 925.7475200000001,
+      "p99.9": 954.3586560000014,
+      "min": -4675.568,
+      "max": 3408.528,
+      "mean": 822.8615168,
+      "n": 5000
+     },
+     "clock_offset_change_us": -15.802,
+     "enqueue_host_us": {
+      "p50": 13.607,
+      "p99": 19.297260000000005,
+      "p99.9": 23.251560000000318,
+      "min": 8.306,
+      "max": 30.623,
+      "mean": 13.625287400000001,
+      "n": 5000
+     },
+     "post_slot_host_us": {
+      "p50": 274.37149999999997,
+      "p99": 347.28213000000005,
+      "p99.9": 378.2713070000009,
+      "min": 8.262,
+      "max": 467.991,
+      "mean": 272.3255494,
+      "n": 5000
+     },
+     "misses": [
+      {
+       "slot": 461,
+       "resp": 2744.944,
+       "gate_late": 2747.664,
+       "start_late": 2647.664,
+       "slot_gpu": 97.28,
+       "gate_wait": -2747.664,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 462,
+       "resp": 4673.872,
+       "gate_late": 4675.568,
+       "start_late": 4575.568,
+       "slot_gpu": 98.304,
+       "gate_wait": -4675.568,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 463,
+       "resp": 1527.856,
+       "gate_late": 1408.72,
+       "start_late": 1308.72,
+       "slot_gpu": 219.136,
+       "gate_wait": -1408.72,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 464,
+       "resp": 3453.712,
+       "gate_late": 3450.288,
+       "start_late": 3350.288,
+       "slot_gpu": 103.424,
+       "gate_wait": -3450.288,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 465,
+       "resp": 3449.328,
+       "gate_late": 3440.784,
+       "start_late": 3340.784,
+       "slot_gpu": 108.544,
+       "gate_wait": -3440.784,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 466,
+       "resp": 3037.392,
+       "gate_late": 3040.112,
+       "start_late": 2940.112,
+       "slot_gpu": 97.28,
+       "gate_wait": -3040.112,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 467,
+       "resp": 2788.272,
+       "gate_late": 2780.752,
+       "start_late": 2680.752,
+       "slot_gpu": 107.52,
+       "gate_wait": -2780.752,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 468,
+       "resp": 2377.36,
+       "gate_late": 2377.008,
+       "start_late": 2277.008,
+       "slot_gpu": 100.352,
+       "gate_wait": -2377.008,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 469,
+       "resp": 2227.568,
+       "gate_late": 2230.288,
+       "start_late": 2130.288,
+       "slot_gpu": 97.28,
+       "gate_wait": -2230.288,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 470,
+       "resp": 1646.672,
+       "gate_late": 1630.96,
+       "start_late": 1530.96,
+       "slot_gpu": 115.712,
+       "gate_wait": -1630.96,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 471,
+       "resp": 1387.312,
+       "gate_late": 1368.528,
+       "start_late": 1268.528,
+       "slot_gpu": 118.784,
+       "gate_wait": -1368.528,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 472,
+       "resp": 1009.168,
+       "gate_late": 993.456,
+       "start_late": 893.456,
+       "slot_gpu": 115.712,
+       "gate_wait": -993.456,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 473,
+       "resp": 626.928,
+       "gate_late": 592.784,
+       "start_late": 492.784,
+       "slot_gpu": 134.144,
+       "gate_wait": -592.784,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1381,
+       "resp": 3697.52,
+       "gate_late": 3638.8,
+       "start_late": 3538.8,
+       "slot_gpu": 158.72,
+       "gate_wait": -3638.8,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1382,
+       "resp": 3251.792,
+       "gate_late": 3244.272,
+       "start_late": 3144.272,
+       "slot_gpu": 107.52,
+       "gate_wait": -3244.272,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1383,
+       "resp": 2693.424,
+       "gate_late": 2530.256,
+       "start_late": 2430.256,
+       "slot_gpu": 263.168,
+       "gate_wait": -2530.256,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1384,
+       "resp": 2693.136,
+       "gate_late": 2474.672,
+       "start_late": 2374.672,
+       "slot_gpu": 318.464,
+       "gate_wait": -2474.672,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1385,
+       "resp": 2227.952,
+       "gate_late": 2108.816,
+       "start_late": 2008.816,
+       "slot_gpu": 219.136,
+       "gate_wait": -2108.816,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1386,
+       "resp": 1958.352,
+       "gate_late": 1931.376,
+       "start_late": 1831.376,
+       "slot_gpu": 126.976,
+       "gate_wait": -1931.376,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1387,
+       "resp": 1527.984,
+       "gate_late": 1524.56,
+       "start_late": 1424.56,
+       "slot_gpu": 103.424,
+       "gate_wait": -1524.56,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1388,
+       "resp": 1370.0,
+       "gate_late": 1345.072,
+       "start_late": 1245.072,
+       "slot_gpu": 124.928,
+       "gate_wait": -1345.072,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1389,
+       "resp": 943.728,
+       "gate_late": 942.352,
+       "start_late": 842.352,
+       "slot_gpu": 101.376,
+       "gate_wait": -942.352,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 1390,
+       "resp": 783.696,
+       "gate_late": 765.936,
+       "start_late": 665.936,
+       "slot_gpu": 117.76,
+       "gate_wait": -765.936,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2914,
+       "resp": 3585.744,
+       "gate_late": 3587.44,
+       "start_late": 3487.44,
+       "slot_gpu": 98.304,
+       "gate_wait": -3587.44,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2915,
+       "resp": 2109.872,
+       "gate_late": 2110.544,
+       "start_late": 2010.544,
+       "slot_gpu": 99.328,
+       "gate_wait": -2110.544,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2916,
+       "resp": 1452.176,
+       "gate_late": 1422.128,
+       "start_late": 1322.128,
+       "slot_gpu": 130.048,
+       "gate_wait": -1422.128,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2917,
+       "resp": 2481.008,
+       "gate_late": 2490.896,
+       "start_late": 2390.896,
+       "slot_gpu": 90.112,
+       "gate_wait": -2490.896,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2918,
+       "resp": 1890.896,
+       "gate_late": 1890.544,
+       "start_late": 1790.544,
+       "slot_gpu": 100.352,
+       "gate_wait": -1890.544,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2919,
+       "resp": 1789.232,
+       "gate_late": 1783.76,
+       "start_late": 1683.76,
+       "slot_gpu": 105.472,
+       "gate_wait": -1783.76,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2920,
+       "resp": 1380.368,
+       "gate_late": 1382.064,
+       "start_late": 1282.064,
+       "slot_gpu": 98.304,
+       "gate_wait": -1382.064,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2921,
+       "resp": 1199.856,
+       "gate_late": 1189.264,
+       "start_late": 1089.264,
+       "slot_gpu": 110.592,
+       "gate_wait": -1189.264,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2922,
+       "resp": 782.8,
+       "gate_late": 786.544,
+       "start_late": 686.544,
+       "slot_gpu": 96.256,
+       "gate_wait": -786.544,
+       "mode": 1,
+       "old_flag": 1
+      },
+      {
+       "slot": 2923,
+       "resp": 592.048,
+       "gate_late": 588.624,
+       "start_late": 488.624,
+       "slot_gpu": 103.424,
+       "gate_wait": -588.624,
+       "mode": 1,
+       "old_flag": 1
+      }
+     ],
+     "loop_gap_us": {
+      "p50": 288.9675,
+      "p99": 365.3490600000001,
+      "p99.9": 401.570007,
+      "min": 17.706,
+      "max": 493.399,
+      "mean": 287.4392038,
+      "n": 5000
+     },
+     "loop_gap_top": [
+      {
+       "slot": 1,
+       "gap_us": 493.399
+      },
+      {
+       "slot": 1384,
+       "gap_us": 420.419
+      },
+      {
+       "slot": 2,
+       "gap_us": 412.859
+      },
+      {
+       "slot": 3,
+       "gap_us": 401.768
+      },
+      {
+       "slot": 2917,
+       "gap_us": 401.577
+      },
+      {
+       "slot": 462,
+       "gap_us": 401.57
+      },
+      {
+       "slot": 122,
+       "gap_us": 390.639
+      },
+      {
+       "slot": 2090,
+       "gap_us": 389.373
+      },
+      {
+       "slot": 4,
+       "gap_us": 388.242
+      },
+      {
+       "slot": 4558,
+       "gap_us": 387.209
+      }
+     ],
+     "slow_slots": 2,
+     "slow_slot_detail": [
+      {
+       "slot": 1383,
+       "slot_gpu": 263.168,
+       "resp": 2693.424,
+       "mode": 1,
+       "old_flag": 1,
+       "mem_bound": [],
+       "ai_units": [
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      },
+      {
+       "slot": 1384,
+       "slot_gpu": 318.464,
+       "resp": 2693.136,
+       "mode": 1,
+       "old_flag": 1,
+       "mem_bound": [],
+       "ai_units": [
+        "act",
+        "down",
+        "resnorm",
+        "qkv",
+        "rope",
+        "attn",
+        "o"
+       ]
+      }
+     ],
+     "mem_bound_alongside_share": {
+      "slow": 0.0,
+      "all": 0.0338
+     },
+     "seconds": 2.501943109,
+     "pass_equiv": 4.882943640433707,
+     "passes_per_s": 1.9516605405089997,
+     "escalated_slots": 0,
+     "whole_stop_slots": 5000,
+     "rejoins": 0,
+     "mem_bound_holds": 0,
+     "mem_bound_forced_whole": 0,
+     "modes": {
+      "1": 5000
+     },
+     "slot": {
+      "slot_kind": "cuphy_pusch",
+      "pipelines": 3,
+      "slots_checked": 5000,
+      "crc_fail": 0,
+      "byte_fail": 0
+     },
+     "tokens_per_s": 15988.003147849726,
+     "frac_of_cublas_alone": 0.3485195390772095
+    }
+   ],
+   "alone_passes_per_s": {
+    "torch": 5.5998597544243776,
+    "whole": 5.907135661686223,
+    "partial": 5.897350194118594
+   }
+  }
+ ],
+ "release": "gpu_timed",
+ "slot": {
+  "slot_kind": "cuphy_pusch",
+  "rx": 4,
+  "layers": 1,
+  "mcs": 27,
+  "prbs": 273,
+  "mod_order": 6,
+  "tb_bytes": 24078,
+  "snr_db": 30.0,
+  "threaded": false,
+  "gil_free_setup": null,
+  "setup": "inline",
+  "slots_checked": 0,
+  "crc_fail": 0,
+  "byte_fail": 0,
+  "slots_waiting_for_setup": 0,
+  "setup_host_us": {
+   "p50": 0.0,
+   "p99": 0.0,
+   "max": 0.0
+  },
+  "prepare_host_us": 116.25801562331617,
+  "alone_us": 91.5520004928112
+ }
+}

@@ -71,6 +71,7 @@ extern "C" __global__ void gate(u64 flag, u64 mode, u64 win, u64 host, u64 stamp
     volatile i64* h = (volatile i64*)host;
     i64* st = (i64*)stamp;
     i64 t = gt();
+    st[5] = t;                                  // the gate is on the GPU from here
     while (t < t_lead) t = gt();
     i64 t1 = t;
     h[0] = k;                                   // raised = k, visible before the flag
@@ -129,6 +130,19 @@ class GpuClock:
                 best = (tb - ta, g - (ta + tb) // 2)
         self.offset = best[1]                   # gpu = host + offset
 
+    def measure(self):
+        """A fresh offset estimate (ns), without changing self.offset."""
+        best = None
+        for _ in range(30):
+            ta = NS()
+            clock_kernel[(1,)](self.d, num_warps=1)
+            self.h.copy_(self.d)
+            tb = NS()
+            g = int(self.h[0])
+            if best is None or tb - ta < best[0]:
+                best = (tb - ta, g - (ta + tb) // 2)
+        return best[1]
+
     def now(self):
         return NS() + self.offset
 
@@ -154,13 +168,12 @@ class GatedSlots:
         self.stamps = None
 
     def reset(self, n):
-        self.stamps = torch.zeros(n, 5, dtype=torch.int64, device="cuda")
+        self.stamps = torch.zeros(n, 6, dtype=torch.int64, device="cuda")
         self.hn[:] = -1
         self.mode.fill_(self.default)
         self.win.fill_(-1)
         torch.cuda.synchronize()
         self.promoted = [False] * self.P
-        self.enq_margin = np.zeros(n)
 
     def set_mode(self, p, v, wait=False):
         """Mode word of pipeline p, through a side-stream copy (a whole/partial choice
@@ -175,7 +188,6 @@ class GatedSlots:
         """Hand slot k to its pipeline's native thread: setup, gate, run, release."""
         p = k % self.P
         s = self.slots[p]
-        self.enq_margin[k] = (t_lead - clock.now()) / 1e3
         common = [self.flag.data_ptr(), self.mode[p:p + 1].data_ptr(), self.win.data_ptr(),
                   self.host[p].data_ptr(), self.stamps[k].data_ptr(), k]
         s.rxp.pusch_pipeline.queue_gated_slot(
@@ -203,8 +215,9 @@ def q(v, ps=(50, 99, 99.9)):
 def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=None,
               depth=8, mem_bound=frozenset()):
     """n slots, period T, with the AI (an op stream `pf`) under `cond`: 'alone' (no AI),
-    'whole' (every slot stops all the AI) or 'partial' (the mask's SMs only; a slot that
-    may overlap a memory-bound op gets a whole stop).  Returns the record."""
+    'none' (the AI is never stopped: no control), 'whole' (every slot stops all the AI)
+    or 'partial' (the mask's SMs only; a slot that may overlap a memory-bound op gets a
+    whole stop).  Returns the record."""
     T, lead = int(T_us * 1000), int(lead_us * 1000)
     ps = pf.ps if pf is not None else None
     gs.reset(n)
@@ -213,6 +226,7 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
     carry, forced = False, 0
     post, enq_host = [], []
     nxt = getattr(pf, "held", None) if pf is not None else None
+    off0 = clock.measure()
     g0 = clock.now() + 3_000_000
     r = [g0 + i * T for i in range(n)]
 
@@ -289,7 +303,7 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
             gaps.append(gap_max / 1e3)
             gap_max = 0
             s.finish()
-            if cond != "alone":
+            if cond not in ("alone", "none"):
                 p = h % P
                 mode, old = int(gs.hn[p, MODE]), int(gs.hn[p, OLD])
                 again_needed = mode == 1 or old == 1
@@ -360,6 +374,7 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
         sl.rxp.pusch_pipeline.wait_setup()
     torch.cuda.synchronize()
     t_end = clock.now()
+    off1 = clock.measure()
     for u, _ in queue:
         work += p50.get(u.key, 0.0) if p50 else 0.0
     st = gs.stamps.cpu().numpy()
@@ -368,16 +383,19 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
     gate_late = (st[:, 0] - (rr - lead)) / 1e3
     start_late = (st[:, 1] - rr) / 1e3
     slot_gpu = (st[:, 3] - st[:, 1]) / 1e3
+    # how long each gate was already on the GPU before its lead (GPU clock only)
+    gate_wait = ((rr - lead) - st[:, 5]) / 1e3
     dur = (t_end - g0) / 1e9
     miss = resp > T_us
     out = dict(cond=cond, period_us=T_us, n=n, lead_us=lead_us, release="gpu_timed",
                response_us=q(resp), miss_at_T=int(miss.sum()),
                gate_late_us=q(gate_late), start_late_us=q(start_late),
-               slot_gpu_us=q(slot_gpu), enqueue_margin_us=q(gs.enq_margin),
+               slot_gpu_us=q(slot_gpu), gate_wait_us=q(gate_wait),
+               clock_offset_change_us=(off1 - off0) / 1e3,
                enqueue_host_us=q(enq_host), post_slot_host_us=q(post),
                misses=[dict(slot=int(i), resp=float(resp[i]), gate_late=float(gate_late[i]),
                             start_late=float(start_late[i]), slot_gpu=float(slot_gpu[i]),
-                            enqueue_margin=float(gs.enq_margin[i]), mode=int(st[i, 2]),
+                            gate_wait=float(gate_wait[i]), mode=int(st[i, 2]),
                             old_flag=int(st[i, 4]))
                        for i in np.nonzero(miss)[0][:40]])
     # host stalls: the longest loop gap before each slot was handled
@@ -403,8 +421,9 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
     if pf is not None:
         pe = work / pass_work
         out.update(seconds=dur, pass_equiv=pe, passes_per_s=pe / dur,
-                   escalated_slots=escal, whole_stop_slots=whole_slots if cond == "partial"
-                   else n, rejoins=rejoins, mem_bound_holds=held_mb,
+                   escalated_slots=escal, whole_stop_slots=(whole_slots if cond == "partial"
+                                     else 0 if cond == "none" else n),
+                   rejoins=rejoins, mem_bound_holds=held_mb,
                    mem_bound_forced_whole=forced,
                    modes=dict(zip(*np.unique(st[:, 2], return_counts=True))))
         out["modes"] = {int(a): int(b) for a, b in out["modes"].items()}

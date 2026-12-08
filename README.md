@@ -11,7 +11,10 @@ microseconds, on the whole GPU or only on the SMs the slot needs.
 A real 5G uplink slot (NVIDIA cuPHY PUSCH receive, through pyAerial) next to
 Qwen2.5-1.5B prefill, on one dedicated NVIDIA L40S, at slot periods T = 1 ms and 0.5 ms:
 
-- **0 of 80,000 slots missed their deadline.**
+- **0 of 80,000 slots missed their deadline** (60,000 next to the LLM, 20,000 with the
+  slot alone as a reference).
+- Without control (the same AI never stopped, the slot on a high-priority stream):
+  13,132 of 20,000 missed.
 - Worst slot response: 247 µs.
 - AI throughput kept, relative to the LLM alone: 60 to 92 % with partial yield, against
   30 to 74 % with a whole-GPU stop.
@@ -20,7 +23,8 @@ Qwen2.5-1.5B prefill, on one dedicated NVIDIA L40S, at slot periods T = 1 ms and
 
 Partial yield stops only the AI programs on the SMs freed for the slot. The slot is
 released by a kernel on the GPU clock, not by the host. One slot configuration, one run
-of 5,000 slots per setting. Method and limitations:
+of 5,000 slots per setting. On a more heavily loaded node, host stalls delayed some
+gates and the whole-GPU stop missed 125 of 20,000. Method and limitations:
 [prototypes/yield_matmul/README.md](prototypes/yield_matmul/README.md). Full tables:
 [RESULTS.md, section 13](prototypes/yield_matmul/RESULTS.md#13-a-real-5g-uplink-slot-cuphy-pusch-receive-next-to-qwen25-prefill).
 
@@ -37,7 +41,7 @@ All measured on the NVIDIA L40S. Sections refer to
 | Qwen2.5-1.5B on generated kernels | stop and resume bit-identical in all 8 cases | 9 |
 | Stoppable LLM stream, synthetic slot | 0 misses in 5000 slots per condition; AI kept 68 to 71 % at T = 1 ms, 40 to 49 % at 0.5 ms | 11 |
 | Partial yield, synthetic slot | AI kept 78 to 87 %, against 46 to 67 % for a whole-GPU stop | 12 |
-| Real cuPHY PUSCH slot, GPU-timed release | 0 of 80,000 missed, worst response 247 µs, AI kept 60 to 92 % | 13 |
+| Real cuPHY PUSCH slot, GPU-timed release | 0 of 80,000 missed (13,132 of 20,000 without control), worst response 247 µs, AI kept 60 to 92 % | 13 |
 
 The LLM rows are for a 4 × 2048 prefill (batch × tokens), except the last, which also
 covers 1 × 2048.

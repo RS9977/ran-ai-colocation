@@ -11,21 +11,26 @@ an AI kernel will run. All results are measured on an NVIDIA L40S server GPU (14
 A real uplink slot (NVIDIA cuPHY PUSCH receive, through pyAerial) next to Qwen2.5-1.5B
 prefill on one dedicated NVIDIA L40S, at slot periods T = 1 ms and 0.5 ms:
 
-- **0 of 80,000 slots missed their deadline**, and no transport block failed to decode.
+- **0 of 80,000 slots missed their deadline** (60,000 next to the LLM, 20,000 with the
+  slot alone as a reference), and no transport block failed to decode.
+- Without control (the same AI never stopped, the slot on a high-priority stream),
+  13,132 of 20,000 slots missed.
 - Worst slot response: 247 µs.
 - AI throughput kept: 60 to 92 % with partial yield, against 30 to 74 % with a whole-GPU
   stop.
 
 ![A real 5G uplink slot next to the LLM](results/cuphy_coloc.png)
 
-| Prefill (batch × tokens), T | Misses | Worst response | AI kept: whole-GPU stop | partial 20 % | partial 40 % |
-|---|---|---|---|---|---|
-| 4 × 2048, 1 ms | 0 | 247 µs | 74 % | 92 % | 79 % |
-| 4 × 2048, 0.5 ms | 0 | 242 µs | 38 % | 83 % | 69 % |
-| 1 × 2048, 1 ms | 0 | 159 µs | 61 % | 80 % | 71 % |
-| 1 × 2048, 0.5 ms | 0 | 246 µs | 30 % | 67 % | 60 % |
+| Prefill (batch × tokens), T | Misses, no control | Misses, with yield | Worst response | AI kept: whole-GPU stop | partial 20 % | partial 40 % |
+|---|---|---|---|---|---|---|
+| 4 × 2048, 1 ms | 3,707 | 0 | 247 µs | 74 % | 92 % | 79 % |
+| 4 × 2048, 0.5 ms | 4,908 | 0 | 242 µs | 38 % | 83 % | 69 % |
+| 1 × 2048, 1 ms | 1,286 | 0 | 159 µs | 61 % | 80 % | 71 % |
+| 1 × 2048, 0.5 ms | 3,231 | 0 | 246 µs | 30 % | 67 % | 60 % |
 
-5,000 slots per condition. The slot is a 100 MHz uplink (273 PRBs, 30 kHz), 4 rx
+5,000 slots per condition; "with yield" covers the whole-GPU stop and both partial
+settings, and "worst response" is over those. No control is a separate run of the same
+code on a busier node. The slot is a 100 MHz uplink (273 PRBs, 30 kHz), 4 rx
 antennas, 1 layer, MCS 27, and takes 105 µs (p50) alone on the GPU. Full tables are in
 [RESULTS.md](RESULTS.md), section 13.
 
@@ -131,7 +136,9 @@ it.
   run per setting. The slot is short (about 110 µs), so a slot that fills most of T is
   not tested.
 - A host stall longer than the queue-ahead (about two periods) can still cost slots.
-  Earlier runs on busier nodes missed 1 and 4 of 80,000.
+  Earlier runs on busier nodes missed 1 and 4 of 80,000, and a repeat of the whole-GPU
+  stop on a node at load 10 missed 125 of 20,000, all from late-started gates. A run
+  on a dedicated node is pending.
 - Prefill only; decode is not measured. The AI's re-issue path still runs in Python.
 - The pass accepts kernels with one reduction loop.
 

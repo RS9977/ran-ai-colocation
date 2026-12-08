@@ -554,8 +554,10 @@ def part_llm_gated(args, out, smids, n_sm):
                   {k: round(v * B * S) for k, v in wl["alone_passes_per_s"].items()}, flush=True)
             dummy = torch.zeros(1, dtype=torch.int32, device="cuda")
             for T_us, _ in plans:
-                plan = [("alone", None), ("whole", None)] + [
+                plan = [("alone", None), ("none", None), ("whole", None)] + [
                     ("partial", smids[:max(1, int(round(f * n_sm)))]) for f in fracs]
+                if args.conds:
+                    plan = [c for c in plan if c[0] in args.conds.split(",")]
                 for cond, freed in plan:
                     gc.collect()
                     gc.disable()
@@ -567,11 +569,15 @@ def part_llm_gated(args, out, smids, n_sm):
                             run_gated("alone", gs, clock, 200, T_us, lead)
                             r = run_gated("alone", gs, clock, n, T_us, lead)
                         else:
-                            pf = whole if cond == "whole" else part
+                            pf = part if cond == "partial" else whole
                             if cond == "partial":
                                 part.ps.enable_partial(freed)
-                            gs = GatedSlots(slots, pf.ps.flag.t, 1)
-                            kw = dict(pf=pf, p50=cal[cond][0], pass_work=cal[cond][1],
+                            # no control: the gates write to a dummy flag, so the AI
+                            # (the same stoppable kernels) is never stopped
+                            gs = (GatedSlots(slots, dummy, 0) if cond == "none"
+                                  else GatedSlots(slots, pf.ps.flag.t, 1))
+                            ck = "whole" if cond == "none" else cond
+                            kw = dict(pf=pf, p50=cal[ck][0], pass_work=cal[ck][1],
                                       mem_bound=MEM_BOUND)
                             for sl in slots:
                                 sl.reset_counts()
@@ -612,6 +618,8 @@ def main():
                     help="the high-priority slot: the synthetic graph or a real cuPHY PUSCH "
                          "receive (needs pyAerial in this process)")
     ap.add_argument("--cuphy", default="4,1,27", help="rx antennas, layers, MCS index")
+    ap.add_argument("--conds", default="",
+                    help="with --release gpu: run only these of alone,none,whole,partial")
     ap.add_argument("--release", choices=("host", "gpu"), default="host",
                     help="who times the stop and the slot's start: the host loop, or a gate "
                          "kernel on the slot stream (bench/gpu_timed.py)")

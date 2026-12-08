@@ -737,6 +737,37 @@ Reading:
   things worse (up to 515 misses per setting, gates late on the GPU although queued
   early; `results/NVIDIA_L40S-20261206-205217`, not investigated further), so the runs
   use 3.
+- **Without control, most slots miss.** In a separate run of the same code
+  (`results/NVIDIA_L40S-20261207-171316`, condition `none`), the gates raise nothing, so
+  the same AI kernels are never stopped and the slot keeps only its high-priority stream:
+
+  | workload, T | misses of 5,000 | slot p50 / p99 / max | AI kept |
+  |---|---|---|---|
+  | 4 × 2048, 1 ms | 3,707 (74 %) | 1.8 / 10.0 / 12.9 ms | 100 % |
+  | 4 × 2048, 0.5 ms | 4,908 (98 %) | 19.6 / 430 / 441 ms | 93 % |
+  | 1 × 2048, 1 ms | 1,286 (26 %) | 0.70 / 1.5 / 7.3 ms | 77 % |
+  | 1 × 2048, 0.5 ms | 3,231 (65 %) | 0.63 / 2.5 / 5.2 ms | 73 % |
+
+  13,132 of 20,000 slots missed (0 decode failures). At 4 × 2048, T = 0.5 ms the slots
+  fall further behind with each period, so responses grow to hundreds of ms. Stream
+  priority alone does not protect the slot: the AI's blocks already on the SMs run to
+  completion.
+- **The same run's whole-GPU stop missed 125 of 20,000** (10, 68, 14 and 33 per
+  setting), on a node at load 10 (against 4 to 5 for the main run). Every miss was a
+  gate that started on the GPU 1 to 5 ms after its lead, in bursts of consecutive slots:
+  each pipeline's native thread, which runs the cuPHY setup on the CPU before it
+  launches the gate, was held off the CPU. The slot's GPU time stayed normal. This is
+  the host-stall limit described above, at a higher load; a dedicated node would test
+  it (queued, not yet run).
+- **`enqueue_margin_us` in the older GPU-timed result files is not reliable.** It is
+  the lead minus the host clock mapped to the GPU clock by an offset measured once at
+  the start of the run, and the two clocks drift apart by 10 to 30 µs per setting
+  (measured in the run above), so the offset is off by hundreds of µs late in a run.
+  The values as low as −364 µs at 4 × 2048, T = 0.5 ms (the last settings of the run)
+  come from this; a gate queued after its lead would have shown a late raise, and
+  `gate_late_us` was at most 2 µs. From run 171316 on, the field is replaced by
+  `gate_wait_us`, measured on the GPU clock only (the lead minus the time the gate
+  kernel started), and `clock_offset_change_us` records the drift per setting.
 - **The AI mostly keeps its throughput.** The whole-GPU stop and partial 20 % keep as
   much or more than with the host-timed release (most at 1 × 2048, T = 0.5 ms: 67 against 43 %,
   as the scheduler no longer spends the gap before each slot waiting to launch it).
