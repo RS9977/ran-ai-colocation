@@ -12,21 +12,27 @@ index 1231ed0..285adf0 100644
  
  set(PYAERIAL_PYCUPHY_PKG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/aerial/pycuphy")
 diff --git a/pyaerial/pybind11/pycuphy_pusch.cpp b/pyaerial/pybind11/pycuphy_pusch.cpp
-index cabd641..7008382 100644
+index cabd641..aab22c8 100644
 --- a/pyaerial/pybind11/pycuphy_pusch.cpp
 +++ b/pyaerial/pybind11/pycuphy_pusch.cpp
-@@ -25,6 +25,7 @@
+@@ -25,6 +25,9 @@
  #include "cuphy_api.h"
  #include "hdf5hpp.hpp"
  #include "pycuphy_params.hpp"
 +#include <chrono>
++#include <pthread.h>
++#include <cstring>
  #include "pycuphy_pusch.hpp"
  
  namespace py = pybind11;
-@@ -46,6 +47,14 @@ PuschPipeline::PuschPipeline(const py::object& statPrms, uint64_t cuStream) {
+@@ -46,6 +49,18 @@ PuschPipeline::PuschPipeline(const py::object& statPrms, uint64_t cuStream) {
  
  
  PuschPipeline::~PuschPipeline() {
++    if (m_seriesThread.joinable()) {
++        m_seriesStop = true;
++        m_seriesThread.join();
++    }
 +    if (m_setupThread.joinable()) {
 +        {
 +            std::lock_guard<std::mutex> lk(m_setupMutex);
@@ -38,7 +44,7 @@ index cabd641..7008382 100644
      destroyPuschRx();
  }
  
-@@ -63,8 +72,12 @@ void PuschPipeline::setupPuschRx(const py::object& dynPrms) {
+@@ -63,8 +78,12 @@ void PuschPipeline::setupPuschRx(const py::object& dynPrms) {
      m_puschParams.setDynPrms(dynPrms);
      cudaStream_t cuStream = m_puschParams.m_puschDynPrms.phase1Stream;
  
@@ -53,7 +59,7 @@ index cabd641..7008382 100644
  
      if (m_puschParams.m_puschDynPrms.setupPhase == PUSCH_SETUP_PHASE_1) {
  
-@@ -89,13 +102,121 @@ void PuschPipeline::setupPuschRx(const py::object& dynPrms) {
+@@ -89,13 +108,248 @@ void PuschPipeline::setupPuschRx(const py::object& dynPrms) {
  
  void PuschPipeline::runPuschRx() {
  
@@ -97,19 +103,25 @@ index cabd641..7008382 100644
 +        lk.unlock();
 +        auto t0 = std::chrono::steady_clock::now();
 +        cudaStream_t cuStream = m_puschParams.m_puschDynPrms.phase1Stream;
++        auto ns = [] { return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
++            std::chrono::steady_clock::now().time_since_epoch()).count(); };
++        int64_t tw = ns();
 +        CUDA_CHECK(cudaMemsetAsync(buf, 0, n, cuStream));
 +        m_puschParams.m_puschDynPrms.setupPhase = PUSCH_SETUP_PHASE_1;
 +        cuphySetupPuschRx(m_puschHandle, &m_puschParams.m_puschDynPrms, nullptr);
 +        CUDA_CHECK(cudaStreamSynchronize(cuStream));
++        int64_t t1 = ns();
 +        m_puschParams.m_puschDynPrms.setupPhase = PUSCH_SETUP_PHASE_2;
 +        cuphySetupPuschRx(m_puschHandle, &m_puschParams.m_puschDynPrms, nullptr);
 +        CUDA_CHECK(cudaStreamSynchronize(cuStream));
++        int64_t t2 = ns(), tl = 0;
 +        if (gateFn != nullptr) {
 +            std::vector<void*> gp(gArgs.size()), rp(rArgs.size());
 +            for (size_t i = 0; i < gArgs.size(); i++) gp[i] = &gArgs[i];
 +            for (size_t i = 0; i < rArgs.size(); i++) rp[i] = &rArgs[i];
 +            CUstream cs = reinterpret_cast<CUstream>(cuStream);
 +            bool ok = cuLaunchKernel(gateFn, 1, 1, 1, 1, 1, 1, 0, cs, gp.data(), nullptr) == CUDA_SUCCESS;
++            tl = ns();
 +            ok = ok && cuphyRunPuschRx(m_puschHandle, PUSCH_RUN_ALL_PHASES) == CUPHY_STATUS_SUCCESS;
 +            ok = ok && cuLaunchKernel(relFn, 1, 1, 1, 1, 1, 1, 0, cs, rp.data(), nullptr) == CUDA_SUCCESS;
 +            if (!ok) {
@@ -119,6 +131,10 @@ index cabd641..7008382 100644
 +        double us = std::chrono::duration<double, std::micro>(
 +            std::chrono::steady_clock::now() - t0).count();
 +        lk.lock();
++        if (gateFn != nullptr) {
++            int64_t k = (int64_t)gArgs[5];
++            m_gatedTimes.insert(m_gatedTimes.end(), {k, tw, t1, t2, tl});
++        }
 +        m_setupUs = us;
 +        m_setupDone = true;
 +        m_setupCv.notify_all();
@@ -173,17 +189,135 @@ index cabd641..7008382 100644
 +}
 +
 +
++void PuschPipeline::startGatedSeries(uint64_t harqBuf, uint64_t harqBytes,
++                                     uint64_t gateFn, uint64_t relFn,
++                                     std::vector<uint64_t> ptrs,
++                                     int64_t k0, int64_t step, int64_t n,
++                                     int64_t g0, int64_t T, int64_t lead,
++                                     int64_t modeDefault,
++                                     std::vector<uint64_t> check) {
++    py::gil_scoped_release nogil;
++    {
++        std::unique_lock<std::mutex> lk(m_setupMutex);
++        m_setupCv.wait(lk, [this] { return m_setupDone; });   // no request in flight
++    }
++    if (m_seriesThread.joinable()) {
++        m_seriesThread.join();
++    }
++    m_seriesStop = false;
++    m_seriesThread = std::thread([=, this]() {
++        void* buf = reinterpret_cast<void*>(harqBuf);
++        CUfunction gf = reinterpret_cast<CUfunction>(gateFn);
++        CUfunction rf = reinterpret_cast<CUfunction>(relFn);
++        cudaStream_t cuStream = m_puschParams.m_puschDynPrms.phase1Stream;
++        CUstream cs = reinterpret_cast<CUstream>(cuStream);
++        auto ns = [] { return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
++            std::chrono::steady_clock::now().time_since_epoch()).count(); };
++        // the decode check of an ended slot, on this thread (the host may be late)
++        auto verify = [&](int64_t kp) {
++            if (check.size() < 6 || kp < 0) return;
++            uint8_t* crc = reinterpret_cast<uint8_t*>(check[0]);
++            size_t isz = (size_t)check[1];
++            uint8_t* pay = reinterpret_cast<uint8_t*>(check[2]);
++            const uint8_t* exp = reinterpret_cast<const uint8_t*>(check[3]);
++            size_t nb = (size_t)check[4];
++            int8_t* res = reinterpret_cast<int8_t*>(check[5]);
++            bool crcBad = false;
++            for (size_t i = 0; i < isz; i++) crcBad = crcBad || crc[i] != 0;
++            bool bytesBad = std::memcmp(pay, exp, nb) != 0;
++            res[kp] = (int8_t)(4 | (crcBad ? 1 : 0) | (bytesBad ? 2 : 0));
++            // poison: a copy that had not landed would otherwise pass on old bytes
++            std::memset(crc, 0, isz);
++            crc[0] = 1;
++            for (size_t i = 0; i < nb; i++) pay[i] = (uint8_t)~exp[i];
++        };
++        // the long wait (for the last slot on this pipeline to end) sleeps on a blocking
++        // event instead of spinning: three spinning pipeline threads and the host loop
++        // would fill the job's cores and get each other descheduled for milliseconds
++        char tname[16];
++        snprintf(tname, sizeof tname, "gated%ld", (long)k0);
++        pthread_setname_np(pthread_self(), tname);
++        cudaEvent_t ended;
++        CUDA_CHECK(cudaEventCreateWithFlags(&ended, cudaEventBlockingSync | cudaEventDisableTiming));
++        bool queued = false;
++        for (int64_t k = k0; k < n && !m_seriesStop; k += step) {
++            // the last slot on this pipeline has ended: its buffers are free
++            if (queued) {
++                CUDA_CHECK(cudaEventSynchronize(ended));
++            } else {
++                CUDA_CHECK(cudaStreamSynchronize(cuStream));
++            }
++            verify(k - step >= k0 ? k - step : -1);
++            int64_t tw = ns();
++            CUDA_CHECK(cudaMemsetAsync(buf, 0, harqBytes, cuStream));
++            m_puschParams.m_puschDynPrms.setupPhase = PUSCH_SETUP_PHASE_1;
++            cuphySetupPuschRx(m_puschHandle, &m_puschParams.m_puschDynPrms, nullptr);
++            CUDA_CHECK(cudaStreamSynchronize(cuStream));
++            int64_t t1 = ns();
++            m_puschParams.m_puschDynPrms.setupPhase = PUSCH_SETUP_PHASE_2;
++            cuphySetupPuschRx(m_puschHandle, &m_puschParams.m_puschDynPrms, nullptr);
++            CUDA_CHECK(cudaStreamSynchronize(cuStream));
++            int64_t t2 = ns();
++            uint64_t stamp = ptrs[4] + (uint64_t)k * 6 * sizeof(int64_t);
++            uint64_t ga[9] = {ptrs[0], ptrs[1], ptrs[2], ptrs[3], stamp, (uint64_t)k,
++                              (uint64_t)(g0 + k * T - lead), (uint64_t)(g0 + k * T),
++                              (uint64_t)modeDefault};
++            uint64_t ra[7] = {ptrs[0], ptrs[1], ptrs[2], ptrs[3], stamp, (uint64_t)k,
++                              (uint64_t)modeDefault};
++            void* gp[9];
++            void* rp[7];
++            for (int i = 0; i < 9; i++) gp[i] = &ga[i];
++            for (int i = 0; i < 7; i++) rp[i] = &ra[i];
++            bool ok = cuLaunchKernel(gf, 1, 1, 1, 1, 1, 1, 0, cs, gp, nullptr) == CUDA_SUCCESS;
++            int64_t tl = ns();
++            ok = ok && cuphyRunPuschRx(m_puschHandle, PUSCH_RUN_ALL_PHASES) == CUPHY_STATUS_SUCCESS;
++            ok = ok && cuLaunchKernel(rf, 1, 1, 1, 1, 1, 1, 0, cs, rp, nullptr) == CUDA_SUCCESS;
++            CUDA_CHECK(cudaEventRecord(ended, cuStream));
++            queued = true;
++            std::lock_guard<std::mutex> lk(m_setupMutex);
++            if (!ok) {
++                m_gatedErrors++;
++            }
++            m_gatedTimes.insert(m_gatedTimes.end(), {k, tw, t1, t2, tl});
++        }
++        CUDA_CHECK(cudaStreamSynchronize(cuStream));
++        CUDA_CHECK(cudaEventDestroy(ended));
++        if (n > k0) {
++            verify(k0 + ((n - 1 - k0) / step) * step);   // the last slot of this pipeline
++        }
++    });
++}
++
++
++int PuschPipeline::waitGatedSeries() {
++    py::gil_scoped_release nogil;
++    if (m_seriesThread.joinable()) {
++        m_seriesThread.join();
++    }
++    return m_gatedErrors;
++}
++
++
++std::vector<int64_t> PuschPipeline::gatedTimes() {
++    std::lock_guard<std::mutex> lk(m_setupMutex);
++    std::vector<int64_t> out;
++    out.swap(m_gatedTimes);
++    return out;
++}
++
++
  void PuschPipeline::writeDbgBufSynch() {
  
      cudaStream_t cuStream = m_puschParams.m_puschDynPrms.phase1Stream;
 diff --git a/pyaerial/pybind11/pycuphy_pusch.hpp b/pyaerial/pybind11/pycuphy_pusch.hpp
-index 34afd1a..9470102 100644
+index 34afd1a..c98d691 100644
 --- a/pyaerial/pybind11/pycuphy_pusch.hpp
 +++ b/pyaerial/pybind11/pycuphy_pusch.hpp
-@@ -18,7 +18,13 @@
+@@ -18,7 +18,14 @@
  #ifndef PYCUPHY_PUSCH_HPP
  #define PYCUPHY_PUSCH_HPP
  
++#include <atomic>
 +#include <condition_variable>
  #include <memory>
 +#include <mutex>
@@ -194,7 +328,7 @@ index 34afd1a..9470102 100644
  
  #include <pybind11/pybind11.h>
  #include <pybind11/stl.h>
-@@ -41,6 +47,21 @@ public:
+@@ -41,6 +48,37 @@ public:
  
      void setupPuschRx(const py::object& dynPrms);
      void runPuschRx();
@@ -212,11 +346,27 @@ index 34afd1a..9470102 100644
 +    void queueGatedSlot(uint64_t harqBuf, uint64_t harqBytes,
 +                        uint64_t gateFn, std::vector<uint64_t> gateArgs,
 +                        uint64_t relFn, std::vector<uint64_t> relArgs);
++    // Self-scheduled slots: a native thread of its own runs slots k0, k0+step, ... < n
++    // with no host handoff: it waits for the last slot on this pipeline to end, zeroes
++    // the HARQ buffer, runs setup phases 1 and 2, then queues the gate (released at
++    // g0 + k T, raised L earlier), the run and the release. ptrs: flag, mode, win, host
++    // row, stamps base (6 x int64 per slot). check (optional): host CRC array, its item
++    // size, host payload, expected bytes, byte count, per-slot result bytes; once a slot
++    // has ended its decode is checked here (bit 0: CRC failed, bit 1: bytes differ, bit 2:
++    // checked) and the outputs poisoned before the next slot can write them.
++    // Returns at once; waitGatedSeries joins.
++    void startGatedSeries(uint64_t harqBuf, uint64_t harqBytes,
++                          uint64_t gateFn, uint64_t relFn, std::vector<uint64_t> ptrs,
++                          int64_t k0, int64_t step, int64_t n,
++                          int64_t g0, int64_t T, int64_t lead, int64_t modeDefault,
++                          std::vector<uint64_t> check);
++    int waitGatedSeries();
 +    int gatedErrors() const { return m_gatedErrors; }
++    std::vector<int64_t> gatedTimes();   // per slot: k, wake, phase 1, phase 2, launched (ns)
      void writeDbgBufSynch();
  
  private:
-@@ -51,6 +72,22 @@ private:
+@@ -51,6 +89,25 @@ private:
      PuschParams                          m_puschParams;
      cuphyPuschRxHndl_t                   m_puschHandle;
      std::unique_ptr<hdf5hpp::hdf5_file>  m_debugFile;
@@ -236,14 +386,17 @@ index 34afd1a..9470102 100644
 +    std::vector<uint64_t>                m_gateArgs;
 +    std::vector<uint64_t>                m_relArgs;
 +    int                                  m_gatedErrors{0};
++    std::vector<int64_t>                 m_gatedTimes;
++    std::thread                          m_seriesThread;
++    std::atomic<bool>                    m_seriesStop{false};
  };
  
  } // namespace pycuphy
 diff --git a/pyaerial/pybind11/pycuphy_pybind.cpp b/pyaerial/pybind11/pycuphy_pybind.cpp
-index f419d24..159e80c 100644
+index f419d24..b186212 100644
 --- a/pyaerial/pybind11/pycuphy_pybind.cpp
 +++ b/pyaerial/pybind11/pycuphy_pybind.cpp
-@@ -202,6 +202,11 @@ PYBIND11_MODULE(_pycuphy, m) {
+@@ -202,6 +202,14 @@ PYBIND11_MODULE(_pycuphy, m) {
          .def(py::init<const py::object&, uint64_t>())
          .def("setup_pusch_rx", &pycuphy::PuschPipeline::setupPuschRx)
          .def("run_pusch_rx", &pycuphy::PuschPipeline::runPuschRx)
@@ -251,7 +404,10 @@ index f419d24..159e80c 100644
 +        .def("resetup_pusch_rx_async", &pycuphy::PuschPipeline::resetupPuschRxAsync)
 +        .def("wait_setup", &pycuphy::PuschPipeline::waitSetup)
 +        .def("queue_gated_slot", &pycuphy::PuschPipeline::queueGatedSlot)
++        .def("start_gated_series", &pycuphy::PuschPipeline::startGatedSeries)
++        .def("wait_gated_series", &pycuphy::PuschPipeline::waitGatedSeries)
 +        .def("gated_errors", &pycuphy::PuschPipeline::gatedErrors)
++        .def("gated_times", &pycuphy::PuschPipeline::gatedTimes)
          .def("write_dbg_buf_synch", &pycuphy::PuschPipeline::writeDbgBufSynch);
  
      // Individual Tx/Rx components.

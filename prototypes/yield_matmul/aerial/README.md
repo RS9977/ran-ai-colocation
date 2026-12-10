@@ -24,8 +24,17 @@ Everything runs inside NVIDIA's Aerial container (CUDA 13), here with Apptainer/
    `resetup_pusch_rx_async` / `wait_setup` run the setup there (host-timed release), and
    `queue_gated_slot` runs the setup and then launches a gate kernel, the slot and a
    release kernel on the PUSCH stream (`--release gpu`; it links the CUDA driver library
-   for `cuLaunchKernel`). Without the patch the per-slot setup (about 0.3 ms of C++
-   holding the GIL) stalls the scheduler thread, and AI throughput collapses.
+   for `cuLaunchKernel`). `start_gated_series` / `wait_gated_series` go further: each
+   pipeline's own thread runs all its slots (k = p, p + P, ...) for a whole run, with no
+   per-slot handoff from Python. It waits for its last slot to end (on a blocking-sync
+   event, so it sleeps rather than spins), checks that slot's decode (CRC and bytes)
+   before the buffers are reused, runs setup, and queues the gate (raised at g0 + kT - L,
+   released at g0 + kT), the slot and the release. Python only picks a whole or partial
+   stop per slot, through a mode word tagged with the slot index; a choice that lands too
+   late is ignored and the slot takes a whole stop. `gated_times` returns each slot's
+   native timeline (wake, setup phase 1, phase 2, launch). Without the patch the
+   per-slot setup (about 0.3 ms of C++ holding the GIL) stalls the scheduler thread, and
+   AI throughput collapses.
 4. Build (in the container; `TMPDIR=/tmp` because a batch job's TMPDIR is not mounted there):
    ```
    singularity exec -B $A/src:/opt/nvidia/cuBB $A/aerial.sif bash -c 'export TMPDIR=/tmp; cd /opt/nvidia/cuBB &&

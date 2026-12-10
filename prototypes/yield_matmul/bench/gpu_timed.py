@@ -65,8 +65,11 @@ typedef long long i64;
 __device__ __forceinline__ i64 gt() {
     i64 t; asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); return t;
 }
+// The mode word is tagged with its slot, (k << 2) | m: a choice the host makes too late
+// for slot k (or meant for another slot) is ignored and the slot takes the default, a
+// whole stop, which is always safe.
 extern "C" __global__ void gate(u64 flag, u64 mode, u64 win, u64 host, u64 stamp,
-                                i64 k, i64 t_lead, i64 t_rel) {
+                                i64 k, i64 t_lead, i64 t_rel, i64 dflt) {
     int* f = (int*)flag;
     volatile i64* h = (volatile i64*)host;
     i64* st = (i64*)stamp;
@@ -76,7 +79,8 @@ extern "C" __global__ void gate(u64 flag, u64 mode, u64 win, u64 host, u64 stamp
     i64 t1 = t;
     h[0] = k;                                   // raised = k, visible before the flag
     __threadfence_system();
-    int m = *(volatile int*)mode;
+    int raw = *(volatile int*)mode;
+    int m = (raw >> 2) == (int)k ? (raw & 3) : (int)dflt;
     h[3] = m;
     *(volatile int*)win = (int)k;
     if (m == 1) atomicExch(f, 1); else if (m == 2) atomicCAS(f, 0, 2);
@@ -97,7 +101,6 @@ extern "C" __global__ void release(u64 flag, u64 mode, u64 win, u64 host, u64 st
     int w = *(volatile int*)win;
     if (m == 2 && w == (int)k) old = atomicCAS(f, 2, 0);
     st[3] = t3; st[4] = old;
-    *(volatile int*)mode = (int)mode_default;
     h[2] = old;
     __threadfence_system();
     h[1] = k;                                   // ended = k, after the old value
@@ -160,46 +163,98 @@ class GatedSlots:
         self.win = torch.full((1,), -1, dtype=torch.int32, device="cuda")
         self.host = torch.full((P, 4), -1, dtype=torch.int64, pin_memory=True)
         self.hn = self.host.numpy()
-        self._two = torch.tensor([2], dtype=torch.int32).pin_memory()
-        self._one = torch.tensor([1], dtype=torch.int32).pin_memory()
         self.side = torch.cuda.Stream(priority=-1)
         self._mod, self.gate_fn, self.rel_fn = _cuda_functions()
+        # each pipeline's native thread schedules its own slots (no host handoff)
+        self.series = hasattr(slots[0].rxp.pusch_pipeline, "start_gated_series")
         self.promoted = [False] * P
         self.stamps = None
 
     def reset(self, n):
         self.stamps = torch.zeros(n, 6, dtype=torch.int64, device="cuda")
+        kk = torch.arange(n, dtype=torch.int32) << 2
+        self.tags = torch.stack([kk | 1, kk | 2], 1).pin_memory()   # (k << 2) | mode
+        self.t_enq = np.zeros(n, dtype=np.int64)
+        self.native = hasattr(self.slots[0].rxp.pusch_pipeline, "gated_times")
+        if self.native:                       # drop times left from an earlier run
+            for sl in self.slots:
+                sl.rxp.pusch_pipeline.gated_times()
         self.hn[:] = -1
         self.mode.fill_(self.default)
         self.win.fill_(-1)
         torch.cuda.synchronize()
         self.promoted = [False] * self.P
 
-    def set_mode(self, p, v, wait=False):
-        """Mode word of pipeline p, through a side-stream copy (a whole/partial choice
-        for the next slot on p, made before its gate reads it)."""
+    def set_mode(self, k, v, wait=False):
+        """Whole (1) or partial (2) stop for slot k, in its pipeline's mode word through
+        a side-stream copy, tagged with k: if it lands after slot k's gate has read the
+        word, slot k is a whole stop and the choice is ignored."""
+        p = k % self.P
         with torch.cuda.stream(self.side):
-            self.mode[p:p + 1].copy_(self._two if v == 2 else self._one, non_blocking=True)
+            self.mode[p:p + 1].copy_(self.tags[k, v - 1:v], non_blocking=True)
         if wait:
             self.side.synchronize()
         self.promoted[p] = v == 2
 
+    def start(self, n, g0, T, lead):
+        """Each pipeline's native thread runs its slots k = p, p + P, ... < n on its own:
+        setup, then the gate (raised at g0 + k T - lead, released at g0 + k T), the run
+        and the release. The host only chooses whole or partial stops."""
+        # each slot's decode is checked on its native thread once it has ended (the
+        # host may fall behind and the next slot reuses the output buffers)
+        self.chk = np.zeros(n, dtype=np.int8)
+        self._keep = []
+        for p, s in enumerate(self.slots):
+            ptrs = [self.flag.data_ptr(), self.mode[p:p + 1].data_ptr(),
+                    self.win.data_ptr(), self.host[p].data_ptr(), self.stamps.data_ptr()]
+            o = s.p2.dataOut
+            crc, pay = np.asarray(o.tbCrcs), np.asarray(o.tbPayloads)
+            exp = np.ascontiguousarray(s.tb, dtype=np.uint8)
+            self._keep += [crc, pay, exp]
+            check = [crc.ctypes.data, crc.dtype.itemsize, pay.ctypes.data, exp.ctypes.data,
+                     s.tb_bytes, self.chk.ctypes.data]
+            s.rxp.pusch_pipeline.start_gated_series(
+                s.hbuf_int, s.hlen, self.gate_fn, self.rel_fn, ptrs,
+                p, self.P, n, g0, T, lead, self.default, check)
+            s.pending = True
+
+    def wait(self):
+        if self.series:
+            err = sum(s.rxp.pusch_pipeline.wait_gated_series() for s in self.slots)
+            for p, s in enumerate(self.slots):
+                c = self.chk[p::self.P]
+                s.checked += int((c & 4).astype(bool).sum())
+                s.crc_fail += int((c & 1).astype(bool).sum())
+                s.byte_fail += int((c & 2).astype(bool).sum())
+            # a slot never checked counts as failed
+            missing = int((self.chk & 4 == 0).sum())
+            self.slots[0].crc_fail += missing
+            return err
+        for s in self.slots:
+            s.rxp.pusch_pipeline.wait_setup()
+        return sum(s.rxp.pusch_pipeline.gated_errors() for s in self.slots)
+
     def enqueue(self, k, t_lead, t_rel, clock):
-        """Hand slot k to its pipeline's native thread: setup, gate, run, release."""
+        """Hand slot k to its pipeline's native thread: setup, gate, run, release (with
+        self-scheduled pipelines, only the time the host made slot k's choice)."""
         p = k % self.P
         s = self.slots[p]
+        self.t_enq[k] = NS()
+        if self.series:
+            return
         common = [self.flag.data_ptr(), self.mode[p:p + 1].data_ptr(), self.win.data_ptr(),
                   self.host[p].data_ptr(), self.stamps[k].data_ptr(), k]
         s.rxp.pusch_pipeline.queue_gated_slot(
-            s.hbuf_int, s.hlen, self.gate_fn, common + [t_lead, t_rel],
+            s.hbuf_int, s.hlen, self.gate_fn, common + [t_lead, t_rel, self.default],
             self.rel_fn, common + [self.default])
         s.pending = True
 
+    # >=: a self-scheduled pipeline keeps running slots even if the host falls behind
     def raised(self, k):
-        return int(self.hn[k % self.P, RAISED]) == k
+        return int(self.hn[k % self.P, RAISED]) >= k
 
     def ended(self, k):
-        return int(self.hn[k % self.P, ENDED]) == k
+        return int(self.hn[k % self.P, ENDED]) >= k
 
     def old(self, k):
         return int(self.hn[k % self.P, OLD])
@@ -262,7 +317,7 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
             if not gs.promoted[k % P]:
                 continue
             if not gs.raised(k):
-                gs.set_mode(k % P, 1, wait=True)
+                gs.set_mode(k, 1, wait=True)
                 if not gs.raised(k):
                     continue
                 gs.promoted[k % P] = True           # fired meanwhile, maybe as partial
@@ -277,13 +332,15 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
     def enqueue(k):
         if cond == "partial":
             if not mb_running() and not (nxt is not None and nxt.key in mem_bound):
-                gs.set_mode(k % P, 2)
+                gs.set_mode(k, 2)
         t = NS()
         gs.enqueue(k, r[k] - lead, r[k], clock)
         enq_host.append((NS() - t) / 1e3)
 
     for k in range(min(P, n)):
-        enqueue(k)
+        enqueue(k)                               # the first choices, before any gate
+    if gs.series:
+        gs.start(n, g0, T, lead)
     h = 0                                        # next slot to handle
     # diagnostics: the AI units in flight at some point between handling slot h-1 and
     # slot h (so over slot h's run), and the longest gap between two passes of this loop
@@ -302,7 +359,10 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
                 pushed = [u.key for u, _ in queue]
             gaps.append(gap_max / 1e3)
             gap_max = 0
-            s.finish()
+            if gs.series:
+                s.pending = False               # checked on its native thread
+            else:
+                s.finish()
             if cond not in ("alone", "none"):
                 p = h % P
                 mode, old = int(gs.hn[p, MODE]), int(gs.hn[p, OLD])
@@ -358,7 +418,7 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
                     if gs.raised(k):
                         hold = True
                     else:
-                        gs.set_mode(k % P, 1, wait=True)
+                        gs.set_mode(k, 1, wait=True)
                         if gs.raised(k):         # fired meanwhile, maybe as partial
                             gs.promoted[k % P] = True
                             hold = True
@@ -370,8 +430,7 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
         pushed.append(u.key + ("@push" if u.key in mem_bound else ""))
     if pf is not None:
         pf.held = nxt
-    for sl in gs.slots:
-        sl.rxp.pusch_pipeline.wait_setup()
+    native_errors = gs.wait()
     torch.cuda.synchronize()
     t_end = clock.now()
     off1 = clock.measure()
@@ -388,6 +447,7 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
     dur = (t_end - g0) / 1e9
     miss = resp > T_us
     out = dict(cond=cond, period_us=T_us, n=n, lead_us=lead_us, release="gpu_timed",
+               self_scheduled=gs.series, native_errors=int(native_errors),
                response_us=q(resp), miss_at_T=int(miss.sum()),
                gate_late_us=q(gate_late), start_late_us=q(start_late),
                slot_gpu_us=q(slot_gpu), gate_wait_us=q(gate_wait),
@@ -398,6 +458,25 @@ def run_gated(cond, gs, clock, n, T_us, lead_us, pf=None, p50=None, pass_work=No
                             gate_wait=float(gate_wait[i]), mode=int(st[i, 2]),
                             old_flag=int(st[i, 4]))
                        for i in np.nonzero(miss)[0][:40]])
+    # where a late gate's time went: host queue -> native thread wakes -> setup phase 1
+    # -> phase 2 -> gate launched -> gate on the GPU (host clock + offset = GPU clock)
+    if gs.native:
+        tm = np.full((n, 4), -1, dtype=np.int64)
+        for sl in gs.slots:
+            v = np.asarray(sl.rxp.pusch_pipeline.gated_times(), dtype=np.int64).reshape(-1, 5)
+            v = v[(v[:, 0] >= 0) & (v[:, 0] < n)]
+            tm[v[:, 0]] = v[:, 1:]
+        ok = (tm[:, 3] > 0) & (gs.t_enq > 0)
+        tgt = rr - lead
+        ph = dict(enq_ahead=(tgt - (gs.t_enq + off0)) / 1e3,
+                  wake=(tm[:, 0] - gs.t_enq) / 1e3,
+                  setup1=(tm[:, 1] - tm[:, 0]) / 1e3, setup2=(tm[:, 2] - tm[:, 1]) / 1e3,
+                  launch_ahead=(tgt - (tm[:, 3] + off0)) / 1e3,
+                  gpu_arrive=(st[:, 5] - (tm[:, 3] + off0)) / 1e3)
+        out["phases_us"] = {k: q(v[ok]) for k, v in ph.items()} if ok.any() else {}
+        for m in out["misses"]:
+            i = m["slot"]
+            m.update({k: float(v[i]) for k, v in ph.items()} if ok[i] else {})
     # host stalls: the longest loop gap before each slot was handled
     gaps = np.asarray(gaps)
     out.update(loop_gap_us=q(gaps, (50, 99, 99.9)),

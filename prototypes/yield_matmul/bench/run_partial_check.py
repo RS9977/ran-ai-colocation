@@ -20,7 +20,6 @@ After the slot, programs for the freed SMs rejoin the running launch.
 Writes results/<tag>/partial_check.json.  Run on a GPU node only.
 """
 import argparse
-import faulthandler
 import json
 import os
 import sys
@@ -361,7 +360,6 @@ def main():
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--skip-llm", action="store_true")
     args = ap.parse_args()
-    faulthandler.dump_traceback_later(120, repeat=True)   # where a hang is, in the log
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.manual_seed(0)
     rng = np.random.default_rng(0)

@@ -157,6 +157,32 @@ class Qwen2:
         emb = torch.cat([pos[:, None] * self.inv_freq[None]] * 2, dim=-1)
         return emb.cos().to(self.dtype)[None, :, None], emb.sin().to(self.dtype)[None, :, None]
 
+    @torch.no_grad()
+    def decode_ref(self, ids, kv, p):
+        """PyTorch reference of one decode step (cuBLAS, SDPA): ids [B, 1] at position
+        p; kv is a list of per-layer (k, v) caches [C, B, Hkv, D], whose row p is
+        overwritten with this step's keys and values. Returns the logits [B, vocab]."""
+        B = ids.shape[0]
+        H, Hkv, D, eps, inter = self.H, self.Hkv, self.D, self.eps, self.I
+        cos, sin = self.rope(p + 1)
+        c, s_ = cos.view(p + 1, D)[p], sin.view(p + 1, D)[p]
+        h = self.embed[ids.view(-1)]
+        for L, (ck, cv) in zip(self.layers, kv):
+            x = rmsnorm(h, L["ln1"], eps)
+            qkv = F.linear(x, L["wqkv"], L["bqkv"]).view(B, H + 2 * Hkv, D)
+            q, k, v = qkv[:, :H], qkv[:, H:H + Hkv], qkv[:, H + Hkv:]
+            q = q * c + rotate_half(q) * s_
+            k = k * c + rotate_half(k) * s_
+            ck[p], cv[p] = k, v
+            kk = ck[:p + 1].permute(1, 2, 0, 3)
+            vv = cv[:p + 1].permute(1, 2, 0, 3)
+            o = F.scaled_dot_product_attention(q.unsqueeze(2), kk, vv, enable_gqa=True)
+            h = h + F.linear(o.reshape(B, H * D), L["wo"])
+            x = rmsnorm(h, L["ln2"], eps)
+            gu = F.linear(x, L["wgu"])
+            h = h + F.linear(F.silu(gu[:, :inter]) * gu[:, inter:], L["wd"])
+        return F.linear(rmsnorm(h, self.norm, eps), self.lm_head)
+
     def prefill_ops(self, ids, logits="last", lm_head_parts=8):
         """Ops of one prefill pass over ids [B, S]; the result is st["logits"].
 

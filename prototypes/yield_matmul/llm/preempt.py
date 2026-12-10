@@ -22,7 +22,8 @@ import triton
 from yieldpass import SharedState
 from yieldpass.transform import CTRL_WORDS
 
-from .guarded import act_kernel, release_partial_kernel, resnorm_kernel, rope_kernel
+from .guarded import (act_kernel, decode_attn_kernel, kv_write_kernel, release_partial_kernel,
+                      resnorm_kernel, rope_kernel)
 from .qwen import ATT_CFG, LIN_CFG, LIN_CFG_SMALL_M, SMALL_M
 
 SHORT_ROWS = 4
@@ -49,13 +50,19 @@ class PreemptStream:
         self._old = self._old_h = None         # old flag value read when lowering a partial stop
         self.escalations = 0
         self.partial_up = False                # between raise_partial and end_partial
+        # "prefill": a pass is a prefill over ids [B, S]; "decode": a pass is one decode
+        # step of ids [B, 1] at position decode_ctx - 1 of a KV cache (steady state)
+        self.stage = "prefill"
+        self.decode_ctx = 2048
+        self._kv = {}
 
     # ---- partial stops (flag 2): only the programs on the SMs of the mask stop
     def enable_partial(self, smids):
         """Partial stops free the SMs in `smids`; after the slot, programs for as many
         SMs rejoin the long op that is running."""
         self.shared.set_mask(smids)
-        self.partial = (len(smids), torch.cuda.Stream(priority=0))
+        rs = getattr(self, "rejoin_stream", None)     # e.g. a green-context stream
+        self.partial = (len(smids), rs if rs is not None else torch.cuda.Stream(priority=0))
 
     def post_mask(self, smids):
         """Change the mask without synchronizing (ordered on the flag's stream)."""
@@ -245,8 +252,126 @@ class PreemptStream:
             return launch, grid[0] * grid[1]
         return self._short("act", prepare)
 
+    def kv_cache(self, B):
+        """Per-layer KV cache [C, B, Hkv, D], position-major so that the rows of one
+        position are contiguous (filled with fixed random values: the decode step's
+        cost depends on C, not on what the cached keys are)."""
+        C = self.decode_ctx
+        m = self.m
+        if not hasattr(m, "kv"):             # one cache per (B, C), shared by every stream
+            m.kv = {}
+        self._kv = m.kv
+        if (B, C) not in self._kv:
+            g = torch.Generator(device="cuda").manual_seed(1)
+            self._kv[(B, C)] = [
+                tuple(torch.randn(C, B, m.Hkv, m.D, device="cuda", dtype=m.dtype,
+                                  generator=g) for _ in range(2)) for _ in m.layers]
+        return self._kv[(B, C)]
+
+    def decode_attention(self, st, B, ck, cv):
+        H, Hkv, D, C = self.m.H, self.m.Hkv, self.m.D, self.decode_ctx
+
+        def prepare():
+            q = st["q"]
+            o = torch.empty(B, H, D, dtype=q.dtype, device=q.device)
+            st["ao"] = o.view(B, H * D)
+
+            def launch(done, pdone):
+                decode_attn_kernel[(B * H,)](q, ck, cv, o, C, D ** -0.5, H, H // Hkv,
+                                             ck.stride(1), ck.stride(0), ck.stride(2),
+                                             self.flag, done, pdone, D=D, BLOCK_N=64,
+                                             num_warps=4)
+            return launch, B * H
+        return self._short("dattn", prepare)
+
+    def _decode_units(self, ids, st):
+        """Units of one decode step for ids [B, 1] at position p = decode_ctx - 1: the
+        new K, V are written to the cache at p and the query attends to [0, p]."""
+        m = self.m
+        B = ids.shape[0]
+        D, C = m.D, self.decode_ctx
+        p = C - 1
+        if ("dec", C) not in self._rope:
+            cos, sin = m.rope(C)
+            self._rope[("dec", C)] = (cos.reshape(C, D)[p:p + 1].contiguous(),
+                                      sin.reshape(C, D)[p:p + 1].contiguous())
+        cos, sin = self._rope[("dec", C)]
+        kv = self.kv_cache(B)
+
+        def embed(u):
+            st["h"] = m.embed[ids.view(-1)].clone()
+        u = Unit("embed", "torch")
+        u.issue_fn = embed
+        yield u
+        yield self.resnorm("norm", st, None, m.layers[0]["ln1"], B)
+        n = len(m.layers)
+        for i, L in enumerate(m.layers):
+            ck, cv = kv[i]
+            yield self.linear("qkv", st, lambda: st["x"], L["wqkv"], L["bqkv"], "qkv")
+            yield self._rope_rows(st, B, cos, sin)
+            yield self._kv_write(st, B, ck[p], cv[p])
+            yield self.decode_attention(st, B, ck, cv)
+            yield self.linear("o", st, lambda: st["ao"], L["wo"], None, "op")
+            yield self.resnorm("resnorm", st, "op", L["ln2"], B)
+            yield self.linear("gate_up", st, lambda: st["x"], L["wgu"], None, "gu")
+            yield self.act(st, B)
+            yield self.linear("down", st, lambda: st["a"], L["wd"], None, "md")
+            nxt = m.layers[i + 1]["ln1"] if i + 1 < n else m.norm
+            yield self.resnorm("resnorm", st, "md", nxt, B)
+        yield from self._lm_head(st, B, lambda: st["x"])
+
+    def _kv_write(self, st, M, ck_row, cv_row):
+        H, Hkv, D = self.m.H, self.m.Hkv, self.m.D
+
+        def prepare():
+            qkv, k = st["qkv"], st["k"]
+            grid = (triton.cdiv(M, SHORT_ROWS),)
+
+            def launch(done, pdone):
+                kv_write_kernel[grid](k, qkv, ck_row, cv_row, M, (H + Hkv) * D, qkv.stride(0),
+                                      self.flag, done, pdone, KV=Hkv * D, ROWS=SHORT_ROWS,
+                                      num_warps=4)
+            return launch, grid[0]
+        return self._short("kvw", prepare)
+
+    def _rope_rows(self, st, M, cos, sin):
+        """Rotary embedding of M tokens that all sit at the position of the 1-row
+        cos/sin tables (decode)."""
+        H, Hkv, D = self.m.H, self.m.Hkv, self.m.D
+
+        def prepare():
+            qkv = st["qkv"]
+            q = torch.empty(M, 1, H, D, dtype=qkv.dtype, device=qkv.device)
+            k = torch.empty(M, 1, Hkv, D, dtype=qkv.dtype, device=qkv.device)
+            st["q"], st["k"] = q, k
+            grid = (triton.cdiv(M, SHORT_ROWS),)
+
+            def launch(done, pdone):
+                rope_kernel[grid](qkv, cos, sin, q, k, M, 1, H, Hkv, qkv.stride(0),
+                                  self.flag, done, pdone, D=D, NH=triton.next_power_of_2(H + Hkv),
+                                  ROWS=SHORT_ROWS, num_warps=4)
+            return launch, grid[0]
+        return self._short("rope", prepare)
+
+    def _lm_head(self, st, B, last):
+        m = self.m
+        V = m.lm_head.shape[0]
+        step = -(-V // self.parts)
+
+        def logits():
+            if "logits" not in st:
+                st["logits"] = torch.empty(B, V, dtype=m.dtype, device=m.device)
+            return st["logits"]
+        for a in range(0, V, step):
+            yield self.linear("lm_head_part", st, last, m.lm_head[a:a + step], None, None,
+                              y_of=lambda a=a: logits()[:, a:a + step])
+
     def pass_units(self, ids, st):
-        """Units of one prefill pass; st["logits"] holds the result [B, vocab]."""
+        """Units of one pass (prefill, or one decode step if self.stage == "decode");
+        st["logits"] holds the result [B, vocab]."""
+        if self.stage == "decode":
+            yield from self._decode_units(ids, st)
+            return
         m = self.m
         B, S = ids.shape
         M = B * S
@@ -269,17 +394,7 @@ class PreemptStream:
             yield self.linear("down", st, lambda: st["a"], L["wd"], None, "md")
             nxt = m.layers[i + 1]["ln1"] if i + 1 < n else m.norm
             yield self.resnorm("resnorm", st, "md", nxt, M)
-        V = m.lm_head.shape[0]
-        step = -(-V // self.parts)
-
-        def logits():
-            if "logits" not in st:
-                st["logits"] = torch.empty(B, V, dtype=m.dtype, device=m.device)
-            return st["logits"]
-        last = lambda: st["x"].view(B, S, -1)[:, -1]  # noqa: E731
-        for a in range(0, V, step):
-            yield self.linear("lm_head_part", st, last, m.lm_head[a:a + step], None, None,
-                              y_of=lambda a=a: logits()[:, a:a + step])
+        yield from self._lm_head(st, B, lambda: st["x"].view(B, S, -1)[:, -1])
 
     # ---- the queue of issued units, each with an event recorded after it
     def push(self, queue, u, reissue=False):

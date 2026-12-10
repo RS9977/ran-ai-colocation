@@ -138,3 +138,57 @@ def act_kernel(gu_ptr, a_ptr, M, inter, stride_gu, flag_ptr, done_ptr, pdone_ptr
                          (sg.to(tl.float32) * u.to(tl.float32)).to(g.dtype), mask=m)
         tl.store(pdone_ptr + p, 1)
         tl.atomic_add(done_ptr, 1)
+
+
+@triton.jit
+def decode_attn_kernel(q_ptr, k_ptr, v_ptr, o_ptr, C, scale, H, G, s_kb, s_kc, s_kh,
+                       flag_ptr, done_ptr, pdone_ptr, D: tl.constexpr, BLOCK_N: tl.constexpr):
+    """Decode attention: one query token per sequence against keys [0, C) of the cache.
+    q, o are [B, H, D]; k, v are the cache [B, C_max, Hkv, D]. One program per (b, h),
+    with an online softmax over blocks of BLOCK_N keys (fp32), output rounded to bf16.
+    It streams the whole KV cache (about 270 MB per layer at 128 x 2048) and saturates
+    memory bandwidth like the activation, so it escalates a partial stop as well."""
+    pid = tl.program_id(0)
+    if _go_escalate(flag_ptr) & (tl.load(pdone_ptr + pid, volatile=True) == 0):
+        b = pid // H
+        h = pid % H
+        kh = h // G
+        d = tl.arange(0, D)
+        q = tl.load(q_ptr + pid * D + d).to(tl.float32)
+        m_i = tl.max(tl.full([BLOCK_N], -float("inf"), tl.float32), 0)
+        l_i = tl.sum(tl.zeros([BLOCK_N], tl.float32), 0)
+        acc = tl.zeros([D], tl.float32)
+        for start in range(0, C, BLOCK_N):
+            n = start + tl.arange(0, BLOCK_N)
+            mn = n < C
+            off = b * s_kb + n[:, None] * s_kc + kh * s_kh + d[None, :]
+            k = tl.load(k_ptr + off, mask=mn[:, None], other=0.0).to(tl.float32)
+            s = tl.sum(k * q[None, :], 1) * scale
+            s = tl.where(mn, s, -float("inf"))
+            m_new = tl.maximum(m_i, tl.max(s, 0))
+            p = tl.exp(s - m_new)
+            alpha = tl.exp(m_i - m_new)
+            v = tl.load(v_ptr + off, mask=mn[:, None], other=0.0).to(tl.float32)
+            acc = acc * alpha + tl.sum(p[:, None] * v, 0)
+            l_i = l_i * alpha + tl.sum(p, 0)
+            m_i = m_new
+        tl.store(o_ptr + pid * D + d, (acc / l_i).to(o_ptr.dtype.element_ty))
+        tl.store(pdone_ptr + pid, 1)
+        tl.atomic_add(done_ptr, 1)
+
+
+@triton.jit
+def kv_write_kernel(k_ptr, qkv_ptr, ck_ptr, cv_ptr, M, v_off, stride_qkv, flag_ptr,
+                    done_ptr, pdone_ptr, KV: tl.constexpr, ROWS: tl.constexpr):
+    """Decode: write each token's rotated key k [M, KV] and its value (columns
+    [v_off, v_off + KV) of the fused QKV output) to the cache rows ck, cv [M, KV]."""
+    pid = tl.program_id(0)
+    if _go(flag_ptr) & (tl.load(pdone_ptr + pid, volatile=True) == 0):
+        c = tl.arange(0, KV)
+        for i in range(ROWS):
+            r = pid * ROWS + i
+            if r < M:
+                tl.store(ck_ptr + r * KV + c, tl.load(k_ptr + r * KV + c))
+                tl.store(cv_ptr + r * KV + c, tl.load(qkv_ptr + r * stride_qkv + v_off + c))
+        tl.store(pdone_ptr + pid, 1)
+        tl.atomic_add(done_ptr, 1)
